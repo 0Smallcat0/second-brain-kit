@@ -1371,6 +1371,22 @@ def main():
         check("session names: the name shown comes from routes.md (resume and push use it; the folder stays the id)",
               "--resume sess-s --bg -n 課｜讀書" in out and "課｜讀書 入口 other" in out2, out + err + out2 + err2)
         (hw / "routes.md").unlink()
+        # names: an existing conversation with an auto title is renamed in its state.json (no rename command exists)
+        (hw / "routes.md").write_text("## Names in the session list\n\n| session | shown as |\n|---|---|\n| study | 課｜讀書 |\n",
+                                      encoding="utf-8")
+        agents.write_text(json.dumps([{"pid": 7, "id": "idq", "name": "auto-title-x", "status": "idle", "kind": "background",
+                                       "cwd": str(hw / "managers" / "study"), "startedAt": 1, "sessionId": "sess-q"}]),
+                          encoding="utf-8")
+        (cdir / "jobs" / "idq").mkdir(parents=True, exist_ok=True)
+        (cdir / "jobs" / "idq" / "state.json").write_text(json.dumps(
+            {"name": "auto-title-x", "nameSource": "auto", "respawnFlags": "['--permission-mode', 'dontAsk']", "x": 1}),
+            encoding="utf-8")
+        rc, out, err = run([S, "names"], env=envw)
+        stj = json.loads((cdir / "jobs" / "idq" / "state.json").read_text(encoding="utf-8"))
+        check("session names: `names` renames a conversation in place (name, nameSource, -n for a respawn; the rest kept)",
+              stj["name"] == "課｜讀書" and stj["nameSource"] == "user" and "'-n', '課｜讀書'" in stj["respawnFlags"]
+              and stj["x"] == 1 and "auto-title-x -> 課｜讀書" in out, out + err + json.dumps(stj, ensure_ascii=False))
+        (hw / "routes.md").unlink()
         ag(("study", "idle"))
         agents_other = json.loads(agents.read_text(encoding="utf-8"))
         agents_other[0]["cwd"] = str(tmp)

@@ -4,6 +4,8 @@
     session.py check                        can this computer route live? prints "routing: live" or "routing: inbox"
     session.py list                         the kit's sessions: running now (name, id, status), then stopped ones
                                             that can be resumed
+    session.py names [--dry-run]            every kit conversation in the session list gets the name routes.md
+                                            ("## Names in the session list") shows for its folder
     session.py open NAME ["first message"]  start NAME in the background in its folder (respects max_sessions);
                                             if NAME has an earlier conversation that stopped, continue that one
     session.py push NAME "text"             put a short message into the running session NAME
@@ -701,6 +703,46 @@ def deliver(name, text, lid=None, scheduled=False, now=None):
     return res
 
 
+def rename_all(apply=True):
+    """Give every kit conversation in the session list the name routes.md shows for its folder.
+    Claude Code has no rename command; the list reads the name from <claude dir>/jobs/<id>/state.json
+    (name, nameSource; respawnFlags keeps -n for a respawn), so that file is changed in place."""
+    import ast
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "jobs"
+    done = 0
+    for r in rows_all():
+        want = display(r["name"])
+        if r["title"] == want:
+            continue
+        p = base / r["id"] / "state.json"
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception as e:
+            print("%s %s: cannot read %s (%r)" % (r["name"], r["id"], p, e))
+            continue
+        flags = d.get("respawnFlags")
+        try:
+            fl = ast.literal_eval(flags) if isinstance(flags, str) else flags
+        except Exception:
+            fl = None
+        if isinstance(fl, list):
+            if "-n" in fl and fl.index("-n") + 1 < len(fl):
+                fl[fl.index("-n") + 1] = want
+            else:
+                fl = ["-n", want] + fl
+            d["respawnFlags"] = repr(fl) if isinstance(flags, str) else fl
+        d["name"], d["nameSource"] = want, "user"
+        print("%s %s: %s -> %s%s" % (r["name"], r["id"], r["title"], want, "" if apply else " (dry run)"))
+        if apply and not dry():
+            tmp = p.with_suffix(".json.sbk-tmp")
+            tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(str(tmp), str(p))
+        done += 1
+    if not done:
+        print("every kit conversation already shows its name")
+    return done
+
+
 def trust():
     """Add hasTrustDialogAccepted for <SBK_HOME> to Claude Code's global config (only after the user's yes)."""
     base = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -754,6 +796,8 @@ def main():
             old = resumable(name, every)
             if old:
                 print("%-14s %-9s %-5s %s" % (name, old["id"], "stopped", "(continues when work arrives)"))
+    elif cmd == "names":
+        rename_all(apply="--dry-run" not in a)
     elif cmd == "open" and len(a) >= 2:
         sys.exit(open_session(a[1], " ".join(a[2:])))
     elif cmd == "push" and len(a) >= 3:
