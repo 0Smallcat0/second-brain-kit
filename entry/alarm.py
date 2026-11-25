@@ -6,6 +6,8 @@
     alarm.py --list                            show rows, last fired, next due
     alarm.py --fire A01                        fire one row now
     alarm.py --prune                           delete one-time rows that already fired
+    alarm.py --add "WHEN" TO "TEXT"            add a row with the next free A-id (taken under a lock, so two
+                                            sessions adding at once never get the same id); prints the id
 
 Table rows:   | A01 | daily 21:00 | entry | text |
               | A02 | weekly mon 09:00 | study | text |
@@ -346,6 +348,10 @@ def listing(now):
         if not res:
             print("     ^ cannot read the schedule")
     print("%d rows" % len(rows))
+    ids = [r["id"] for r in rows]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        print("WARNING: the same id on more than one row: %s (they share one fired state; give one a new id with --add)" % ", ".join(dup))
     c = session.cfg()
     lim = c.get("wake_limits") or {}
     print("routing: %s  sessions at once: %s  wake limits: %s/day, %s min apart" % (
@@ -353,6 +359,31 @@ def listing(now):
     warn = int(c.get("alarm_rows_warn", MAX_ROWS))  # the same number the tick warns at
     if len(rows) > warn:
         print("WARNING: more than %d rows" % warn)
+
+
+def add(when, to, text, now):
+    """Append | Ann | WHEN | TO | TEXT | with the next free A-number. Ids were taken by reading the last row,
+    and sessions adding rows at the same minute took the same id."""
+    if not due_time(when, now):
+        print("cannot read the schedule: %s (see the table header for the forms)" % when)
+        return None
+    if not to.strip() or not text.strip():
+        print("TO and TEXT must not be empty")
+        return None
+    with ledger.locked():
+        p = alarms_file()
+        lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+        nums = [int(r["id"][1:]) for r in read_rows() if r["id"][:1] == "A" and r["id"][1:].isdigit()]
+        rid = "A%02d" % (max(nums, default=0) + 1)
+        row = "| %s | %s | %s | %s |" % (rid, when.strip(), to.strip(), " ".join(text.split()))
+        last = max((i for i, ln in enumerate(lines) if ln.strip().startswith("|")), default=None)
+        if last is None:
+            lines += ["", "| id | when | to | text |", "|---|---|---|---|", row]
+        else:
+            lines.insert(last + 1, row)
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(rid)
+    return rid
 
 
 def prune(now):
@@ -420,6 +451,11 @@ def main():
         listing(now)
     elif "--prune" in a:
         prune(now)
+    elif "--add" in a:
+        i = a.index("--add")
+        if len(a) < i + 4:
+            sys.exit('usage: alarm.py --add "WHEN" TO "TEXT"')
+        sys.exit(0 if add(a[i + 1], a[i + 2], a[i + 3], now) else 1)
     elif "--fire" in a:
         rid = a[a.index("--fire") + 1]
         row = next((r for r in read_rows() if r["id"] == rid), None)

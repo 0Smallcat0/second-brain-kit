@@ -1236,6 +1236,16 @@ def main():
         check("alarm: same unfinished alarm is not added twice", "skipped (same alarm still open)" in out, out + err)
         rc, out, err = run([A, "--prune"], env=env)
         check("alarm: prune removes fired one-time rows", "removed 1" in out, out + err)
+        rc, out, err = run([A, "--add", "daily 08:00", "study", "check the course page"], env=env)
+        rc2, out2, err2 = run([A, "--add", "once 2030-01-01 09:00", "entry", "second row"], env=env)
+        tab = (home / "alarms.md").read_text(encoding="utf-8")
+        check("alarm: --add takes the next free id each time", out.strip() == "A03" and out2.strip() == "A04"
+              and "| A03 | daily 08:00 | study | check the course page |" in tab, out + err + out2 + err2 + tab)
+        rc, out, err = run([A, "--add", "sometimes", "study", "x"], env=env)
+        check("alarm: --add refuses a schedule it cannot read", rc != 0 and "cannot read" in out, out + err)
+        (home / "alarms.md").write_text(tab + "| A04 | daily 07:00 | study | clash |\n", encoding="utf-8")
+        rc, out, err = run([A, "--list"], env=env)
+        check("alarm: --list warns about one id on two rows", "same id on more than one row: A04" in out, out + err)
 
         # ---- Full plan: maintenance, monthly rows, computer off, live routing (session.py), wake limits ----
         hw = tmp / "home-wake"
