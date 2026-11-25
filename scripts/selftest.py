@@ -1362,7 +1362,7 @@ def main():
                           encoding="utf-8")
         rc, out, err = run([S, "open", "study"], env=envl)
         check("session names: resuming a stopped conversation gives it the topic's name again",
-              "--resume sess-s --bg -n study" in out and "resumed study" in out, out + err)
+              "--resume sess-s --bg -n study" in out and "resumed study" in out and "claude rm ids" in out, out + err)
         # a display name in the user's language from routes.md: used for -n (new and resumed) and for push
         (hw / "routes.md").write_text("# Routes\n\n## Names in the session list\n\n| session | shown as |\n|---|---|\n"
                                       "| study | 課｜讀書 |\n| entry | 入口 |\n\n## Rules\n- x\n", encoding="utf-8")
@@ -1385,7 +1385,18 @@ def main():
         stj = json.loads((cdir / "jobs" / "idq" / "state.json").read_text(encoding="utf-8"))
         check("session names: `names` renames a conversation in place (name, nameSource, -n for a respawn; the rest kept)",
               stj["name"] == "課｜讀書" and stj["nameSource"] == "user" and "'-n', '課｜讀書'" in stj["respawnFlags"]
-              and stj["x"] == 1 and "auto-title-x -> 課｜讀書" in out, out + err + json.dumps(stj, ensure_ascii=False))
+              and stj["x"] == 1 and "auto-title-x -> 課｜讀書" in out and "claude rm" not in out, out + err + json.dumps(stj, ensure_ascii=False))
+        (hw / "routes.md").unlink()
+        agents.write_text(json.dumps([{"id": "ido", "name": "課｜讀書", "state": "stopped", "kind": "background",
+                                       "cwd": str(hw / "managers" / "study"), "startedAt": 1, "sessionId": "sess-o"},
+                                      {"pid": 8, "id": "idn", "name": "課｜讀書", "status": "idle", "kind": "background",
+                                       "cwd": str(hw / "managers" / "study"), "startedAt": 2, "sessionId": "sess-n"}]),
+                          encoding="utf-8")
+        (hw / "routes.md").write_text("## Names in the session list\n\n| session | shown as |\n|---|---|\n| study | 課｜讀書 |\n",
+                                      encoding="utf-8")
+        rc, out, err = run([S, "names"], env=envl)
+        check("session names: `names` leaves one row per topic (an older stopped row is removed, the running one kept)",
+              "claude rm ido" in out and "claude rm idn" not in out, out + err)
         (hw / "routes.md").unlink()
         ag(("study", "idle"))
         agents_other = json.loads(agents.read_text(encoding="utf-8"))

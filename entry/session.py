@@ -635,6 +635,9 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
         if rc == 0 or dry():
             _OPENED.add(name)
             _STOPPED.discard(name)
+            # a resumed background conversation is a new row with a new id; the old row would stay in the
+            # user's list as a second one for the same topic (its transcript stays either way)
+            run_claude(["rm", old["id"]], timeout=60)
             print("resumed %s %s (its earlier conversation continues)" % (name, old["id"]))
             return 0
         print("resume failed for %s (%s); starting a new conversation" % (name, out.strip()[-200:]))
@@ -710,7 +713,8 @@ def rename_all(apply=True):
     import ast
     base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "jobs"
     done = 0
-    for r in rows_all():
+    rows = rows_all()
+    for r in rows:
         want = display(r["name"])
         if r["title"] == want:
             continue
@@ -738,8 +742,20 @@ def rename_all(apply=True):
             tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(str(tmp), str(p))
         done += 1
+    keep = {}
+    for r in rows:  # per topic the row to keep: a running one, else the newest
+        k = keep.get(r["name"])
+        if k is None or (r["alive"], r["startedAt"]) > (k["alive"], k["startedAt"]):
+            keep[r["name"]] = r
+    for r in rows:
+        if not r["alive"] and keep[r["name"]] is not r:
+            print("%s %s: an older row of the same topic, removed from the list (transcript kept)%s"
+                  % (r["name"], r["id"], "" if apply else " (dry run)"))
+            if apply:
+                run_claude(["rm", r["id"]], timeout=60)
+            done += 1
     if not done:
-        print("every kit conversation already shows its name")
+        print("every kit conversation already shows its name, one row per topic")
     return done
 
 
