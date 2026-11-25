@@ -1334,6 +1334,43 @@ def main():
         rc, out, err = run([S, "open", "work"], env=envl)
         check("session cap: an idle session with nothing waiting is stopped to make room",
               rc == 0 and "claude stop id1" in out and "claude --bg -n work" in out, out + err)
+        # one tick, several sessions waiting: `claude agents` lags behind (lists a just-stopped session, not a
+        # just-started one), so the tick counts what it started and stopped itself and never goes over the cap
+        (hw / "inbox" / "study.md").write_text("- [x] L0009 | x | done\n", encoding="utf-8")
+        ag(("study", "idle"), ("maintenance", "busy"))
+        for n in ("alpha", "beta", "gamma"):
+            (hw / "managers" / n).mkdir(parents=True, exist_ok=True)
+            (hw / "inbox" / (n + ".md")).write_text("- [ ] L0010 | x | go\n", encoding="utf-8")
+        (hw / "config.json").write_text(json.dumps(dict(tcfg, routing="live", vault=str(vault),
+                                                         wake_limits={"per_day": 50, "min_gap_min": 1})), encoding="utf-8")
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T09:00"], env=envl)
+        check("session cap: one tick with three waiting opens only as many as the cap allows, one CAP line for the rest",
+              out.count("claude --bg -n ") == 1 and out.count("claude stop ") == 1 and out.count("CAP:") == 1
+              and "also waiting for room: gamma" in out, out + err)
+        for n in ("alpha", "beta", "gamma"):
+            (hw / "inbox" / (n + ".md")).write_text("- [x] L0010 | x | go\n", encoding="utf-8")
+        # a resumed or renamed conversation shows under a title of its own: it is still found by its folder,
+        # and a resume names it again
+        agents.write_text(json.dumps([{"pid": 7, "id": "idr", "name": "junior-group-payment-check", "status": "busy",
+                                       "kind": "background", "cwd": str(hw / "managers" / "study"), "startedAt": 1,
+                                       "sessionId": "sess-r"}]), encoding="utf-8")
+        rc, out, err = run([S, "open", "study"], env=envl)
+        check("session names: a session is found by its folder even when its title changed (no second one opened)",
+              rc == 0 and "running: study idr" in out and "claude --bg" not in out, out + err)
+        agents.write_text(json.dumps([{"id": "ids", "name": "some-title", "state": "stopped", "kind": "background",
+                                       "cwd": str(hw / "managers" / "study"), "startedAt": 1, "sessionId": "sess-s"}]),
+                          encoding="utf-8")
+        rc, out, err = run([S, "open", "study"], env=envl)
+        check("session names: resuming a stopped conversation gives it the topic's name again",
+              "--resume sess-s --bg -n study" in out and "resumed study" in out, out + err)
+        # a display name in the user's language from routes.md: used for -n (new and resumed) and for push
+        (hw / "routes.md").write_text("# Routes\n\n## Names in the session list\n\n| session | shown as |\n|---|---|\n"
+                                      "| study | 課｜讀書 |\n| entry | 入口 |\n\n## Rules\n- x\n", encoding="utf-8")
+        rc, out, err = run([S, "open", "study"], env=envl)
+        rc2, out2, err2 = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.display('study'), session.display('entry'), session.display('other'))" % str(KIT / "entry")], env=envl)
+        check("session names: the name shown comes from routes.md (resume and push use it; the folder stays the id)",
+              "--resume sess-s --bg -n 課｜讀書" in out and "課｜讀書 入口 other" in out2, out + err + out2 + err2)
+        (hw / "routes.md").unlink()
         ag(("study", "idle"))
         agents_other = json.loads(agents.read_text(encoding="utf-8"))
         agents_other[0]["cwd"] = str(tmp)

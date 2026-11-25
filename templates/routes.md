@@ -12,6 +12,17 @@ A request that fits no row: the entry opens a new topic itself (folder from the 
 | {{manager1_keywords}} | {{manager1}} | managers/{{manager1}}/task.md | {{manager1_notes}} |
 | {{manager2_keywords}} | {{manager2}} | managers/{{manager2}}/task.md | {{manager2_notes}} |
 
+## Names in the session list
+The name each session shows in Claude Code's session list, in the user's language, after what it is about. The
+folder name in the table above stays the id for inbox, tracker and alarms; sessions are found by their folder,
+so changing a name here needs nothing else (the new name shows from the session's next start). Other sessions
+send to a session by the name shown here.
+
+| session | shown as |
+|---|---|
+| entry | entry |
+| maintenance | maintenance |
+
 ## Rules
 - Before routing, the entry processes the words: a one-sentence answer is answered directly and not tracked; a correction edits the old tracker line; several jobs become several lines; each line has a goal, a done-when and the owner session, with the user's words kept verbatim.
 - A request that fits two rows: split it, one tracker item each; the entry chains them (the next starts with the previous one's checked result).

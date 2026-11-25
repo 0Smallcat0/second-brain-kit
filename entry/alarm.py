@@ -188,7 +188,7 @@ def drain(now):
     if not waiting:
         return  # nothing waits: no claude call, no quota
     rows = session.running()
-    for name in waiting:
+    for i, name in enumerate(waiting):
         if session.find(name, rows):
             continue
         ok, why, st = session.wake_ok(name, c, now)
@@ -198,6 +198,11 @@ def drain(now):
         rc = session.open_session(name, "Scheduled start: your inbox has %d unticked line(s)." % session.unticked(name))
         if rc == 0:
             session.count_wake(st, name, now)
+        elif rc == 3:
+            rest = [n for n in waiting[i + 1:] if not session.find(n, rows)]
+            if rest:
+                print("also waiting for room: " + ", ".join(rest))
+            break  # full: one CAP line per tick, not one per waiting session
 
 
 def keep_entry(now):

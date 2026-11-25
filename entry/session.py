@@ -365,6 +365,25 @@ def child_env(name=None):
     return gate(env, name)
 
 
+def display(name):
+    """The name a session shows in the user's session list: routes.md section "## Names in the session list",
+    a table | session | shown as |, in the user's language. The folder name stays the id everywhere else
+    (inbox, tracker, alarms); without a row the folder name is shown. Sessions are found by folder, so a
+    new name here needs no other change."""
+    try:
+        text = (send.home() / "routes.md").read_text(encoding="utf-8")
+    except Exception:
+        return name
+    sec = re.split(r"(?m)^## Names in the session list[^\n]*\n", text, maxsplit=1)
+    if len(sec) < 2:
+        return name
+    for line in sec[1].split("\n## ")[0].splitlines():
+        cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 2 and cells[0] == name and cells[1] and not set(cells[1]) <= set("-: "):
+            return cells[1]
+    return name
+
+
 def folder(name):
     return send.home() / ("entry" if name == "entry" else "managers/" + name)
 
@@ -374,6 +393,25 @@ def _norm(p):
         return str(Path(p).resolve()).lower()
     except Exception:
         return str(p).lower()
+
+
+def _owner(cwd):
+    """The kit session a working folder belongs to (entry, or the NAME of managers/NAME), else "".
+    Found from the folder, not the display name: a resumed or renamed conversation gets a title of its own
+    (grad-tw showed as "junior-group-payment-check", 2026-11-26) and was then not found by name."""
+    try:
+        home = [x.lower() for x in send.home().resolve().parts]
+        parts = list(Path(cwd).resolve().parts)
+    except Exception:
+        return ""
+    if [x.lower() for x in parts[:len(home)]] != home:
+        return ""
+    rest = parts[len(home):]
+    if rest and rest[0].lower() == "entry":
+        return "entry"
+    if len(rest) >= 2 and rest[0].lower() == "managers":
+        return rest[1]
+    return ""
 
 
 def rows_all():
@@ -402,7 +440,7 @@ def rows_all():
             continue
         if not _norm(r.get("cwd", "")).startswith(root):
             continue  # a session of the user's own with the same name elsewhere is not ours
-        out.append({"name": r["name"], "id": r.get("id") or r.get("sessionId", "")[:8], "status": r.get("status", ""),
+        out.append({"name": _owner(r.get("cwd", "")) or r["name"], "title": r["name"], "id": r.get("id") or r.get("sessionId", "")[:8], "status": r.get("status", ""),
                     "state": r.get("state", ""), "alive": bool(r.get("pid")),
                     "kind": r.get("kind", ""), "startedAt": r.get("startedAt", 0), "sessionId": r.get("sessionId", "")})
     return out
@@ -468,8 +506,8 @@ def intro(name, first=""):
     txt = ("You are %s of second-brain-kit, started in the background. Follow this folder's CLAUDE.md: check the "
            "notes first (including the 和 AI 協作 note), read task.md (and the newest old-*-words.md here, if any), take the unticked lines of your inbox "
            "(the start-up notice shows them), do the work, close tracker items with evidence and report back to "
-           "the entry (SendMessage to \"entry\" if it is running). Ask no questions: write what only the user can "
-           "do as CLAUDE.md says." % who)
+           "the entry (SendMessage to \"%s\" if it is running). Ask no questions: write what only the user can "
+           "do as CLAUDE.md says." % (who, display("entry")))
     return txt + ((" " + first) if first else "")
 
 
@@ -523,6 +561,13 @@ def run_claude(args, cwd=None, timeout=300, name=None):
     return r.returncode, (r.stdout or "") + (r.stderr or "")
 
 
+# Names this process stopped or started. `claude agents` lists a session started a moment ago only some
+# seconds later and may still list one just stopped: one tick that opened several sessions in a row counted
+# from that list alone and went over max_sessions (7 of 6, 2026-11-26).
+_OPENED = set()
+_STOPPED = set()
+
+
 def stop(name, rows=None):
     r = find(name, rows)
     if not r:
@@ -536,6 +581,8 @@ def stop(name, rows=None):
     except Exception:
         pass
     run_claude(["stop", r["id"]], timeout=60)
+    _STOPPED.add(name)
+    _OPENED.discard(name)
     print("stopped %s %s (its conversation is kept; the user's words are in old-%s-words.md)" % (name, r["id"], r["id"]))
     return True
 
@@ -553,17 +600,22 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
         print("no session folder: %s" % d)
         return 4
     allrows = rows_all()
-    rows = [r for r in allrows if r["alive"]]
+    rows = [r for r in allrows if r["alive"] and r["name"] not in _STOPPED]
     if find(name, rows):
         print("running: %s %s" % (name, find(name, rows)["id"]))
         return 0
+    if name in _OPENED:
+        print("running: %s (started a moment ago)" % name)
+        return 0
     others = [r for r in rows if r["name"] != "entry"]
+    pending = sorted(n for n in _OPENED if n != "entry" and not find(n, rows))
     cap = int(c.get("max_sessions", 2))
-    if name != "entry" and not replace_ok and len(others) >= cap:
-        idle = sorted((r for r in others if r["status"] == "idle" and not unticked(r["name"])),
-                      key=lambda r: r["startedAt"])
+    if name != "entry" and not replace_ok and len(others) + len(pending) >= cap:
+        idle = sorted((r for r in others if r["status"] == "idle" and not unticked(r["name"])
+                       and r["name"] not in _OPENED), key=lambda r: r["startedAt"])
         if not idle:
-            print("CAP: %d of %d sessions are busy; %s waits in its inbox (the alarm tick retries)" % (len(others), cap, name))
+            print("CAP: %d of %d sessions are busy; %s waits in its inbox (the alarm tick retries)"
+                  % (len(others) + len(pending), cap, name))
             return 3
         stop(idle[0]["name"], rows)
     if not exe() and not dry():
@@ -577,17 +629,21 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
         common += ["--add-dir", c["vault"]]
     if old:
         msg = text if text is not None else (first or "Your inbox has new work.")
-        rc, out = run_claude(["--resume", old["sessionId"], "--bg"] + common + ["--", msg], cwd=d, timeout=120, name=name)
+        rc, out = run_claude(["--resume", old["sessionId"], "--bg", "-n", display(name)] + common + ["--", msg], cwd=d, timeout=120, name=name)
         if rc == 0 or dry():
+            _OPENED.add(name)
+            _STOPPED.discard(name)
             print("resumed %s %s (its earlier conversation continues)" % (name, old["id"]))
             return 0
         print("resume failed for %s (%s); starting a new conversation" % (name, out.strip()[-200:]))
-    args = ["--bg", "-n", name] + common + ["--", text if text is not None else intro(name, first)]
+    args = ["--bg", "-n", display(name)] + common + ["--", text if text is not None else intro(name, first)]
     rc, out = run_claude(args, cwd=d, timeout=120, name=name)
     m = re.search(r"backgrounded\W+([0-9a-f]{6,})", out)
     if rc != 0 and not dry():
         print("open failed for %s: %s" % (name, out.strip()[-300:]))
         return 4
+    _OPENED.add(name)
+    _STOPPED.discard(name)
     print("opened %s %s" % (name, m.group(1) if m else ""))
     return 0
 
@@ -600,7 +656,7 @@ def push(name, text):
               "(query \"select:SendMessage,ListAgents\"). Call SendMessage once with to=\"%s\" and message = the "
               "text between <note> and </note>, exactly. If several sessions answer to that name, call ListAgents "
               "and use the row whose working directory is %s. Then output one line: SENT, or ERROR: <reason>.\n"
-              "<note>\n%s\n</note>" % (name, target, text))
+              "<note>\n%s\n</note>" % (display(name), target, text))
     if not exe() and not dry():
         return False
     st = send.home() / "state"
