@@ -1431,6 +1431,14 @@ def main():
               and ["POST", "/v1/code/sessions/cse_gone/archive", {}] in calls
               and not any("cse_live2" in c[1] or "cse_mine" in c[1] or "cse_arch" in c[1] for c in calls) and len(calls) == 3,
               out + err + json.dumps(calls, ensure_ascii=False))
+        cj.write_text(json.dumps([
+            {"id": "cse_keep", "status": "archived", "title": "課｜讀書", "connection_status": "disconnected", "environment_kind": "bridge"},
+            {"id": "cse_arch", "status": "archived", "title": "study", "connection_status": "disconnected", "environment_kind": "bridge"},
+        ], ensure_ascii=False), encoding="utf-8")
+        rc, out, err = run([S, "cloud"], env=dict(envw, SBK_CLOUD_JSON=str(cj)))
+        calls = json.loads(Path(str(cj) + ".calls").read_text(encoding="utf-8"))
+        check("cloud list: a topic whose only row was archived (`claude stop` does that) gets it back; other archived rows stay",
+              calls == [["POST", "/v1/code/sessions/cse_keep/unarchive", {}]], out + err + json.dumps(calls, ensure_ascii=False))
         # models: a table change reaches conversations that already exist (2026-11-26: they kept their start flags)
         mcfg = json.loads((hw / "config.json").read_text(encoding="utf-8"))
         (hw / "config.json").write_text(json.dumps(dict(mcfg, session_models={"topic": {"model": "sonnet", "effort": "medium"},

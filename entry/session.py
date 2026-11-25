@@ -594,6 +594,9 @@ def stop(name, rows=None):
     except Exception:
         pass
     run_claude(["stop", r["id"]], timeout=60)
+    # `claude stop` archives the conversation's cloud row, and the topic vanished from the Claude app sidebar
+    # although it was its only row; the user clicks into topics from there, so the row comes back (Offline)
+    unarchive_cloud(r["id"])
     _STOPPED.add(name)
     _OPENED.discard(name)
     print("stopped %s %s (its conversation is kept; the user's words are in old-%s-words.md)" % (name, r["id"], r["id"]))
@@ -1020,6 +1023,18 @@ def archive_cloud(job_id):
     return st in (200, 409)
 
 
+def unarchive_cloud(job_id):
+    """Bring back the cloud row of local job JOB_ID after `claude stop` archived it (POST .../unarchive)."""
+    b = _job_state(job_id).get("bridgeSessionId")
+    if not b or dry() or os.environ.get("SBK_CLOUD_JSON"):
+        return False
+    c = _Cloud()
+    if not c.token:
+        return False
+    st, _ = c.call("POST", "/v1/code/sessions/%s/unarchive" % b, {})
+    return st == 200
+
+
 def cloud_tidy(apply=True, rows=None, quiet=False):
     """One cloud row per kit topic, with the name routes.md shows. A row belongs to a topic by its local job
     (state.json bridgeSessionId and cwd), or, once `claude rm` removed that job, by its title being the
@@ -1066,6 +1081,17 @@ def cloud_tidy(apply=True, rows=None, quiet=False):
     for name in keep:
         titles[name] = name
         titles[display(name)] = name
+    done = 0
+    by_id = {s.get("id"): s for s in sess}
+    for name in sorted(keep):  # a topic's only row archived (by `claude stop` or by hand): bring it back
+        s = by_id.get(keep_bridge.get(name))
+        if s and s.get("status") == "archived":
+            print("cloud %s %s: its only row was archived, brought back%s"
+                  % (name, s.get("id", "")[-8:], "" if apply else " (dry run)"))
+            if apply:
+                c.call("POST", "/v1/code/sessions/%s/unarchive" % s["id"], {})
+                s["status"] = "active"
+            done += 1
     mine = []
     for s in sess:
         if s.get("status") == "archived" or s.get("environment_kind", "bridge") != "bridge":
@@ -1079,7 +1105,6 @@ def cloud_tidy(apply=True, rows=None, quiet=False):
             cands = [s for t, s in mine if t == name]
             if cands:
                 keep_bridge[name] = max(cands, key=lambda s: s.get("updated_at") or "").get("id")
-    done = 0
     for topic, s in mine:
         sid, title = s.get("id", ""), s.get("title") or ""
         want = display(topic)
