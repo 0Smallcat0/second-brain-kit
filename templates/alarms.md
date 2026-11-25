@@ -16,6 +16,8 @@ Computer off or asleep: nothing fires then. At the next tick a missed row fires 
 - `monthly 1 10:00`   (day 1-31; a short month uses its last day)
 - `once 2030-01-31 18:00`
 
+Add a row with `python ../../bin/alarm.py --add "<when>" <to> "<text>"`: it takes the next free id under a lock and prints it (two sessions writing rows by hand at the same minute took the same id).
+
 Keep this short. Every row must lead to an action somebody takes; delete rows nobody acts on.
 No polling alarms ("check every 10 minutes"): ask for a one-time or daily check instead.
 Plan defaults (set at install): Pro, API or not sure: M01 only. Max and higher: M01 and M02.
