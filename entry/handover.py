@@ -158,6 +158,7 @@ def replace(name, old):
         if not session.find(name):
             break
         time.sleep(2)
+    session.archive_cloud(old["id"])  # its row in the Claude app would stay as a second, "Offline" one
     session.run_claude(["rm", old["id"]], timeout=60)
     first = ("You take over from the earlier conversation %s of this session (its transcript is kept; "
              "claude --resume %s finds it). Read task.md and %s first (the user's words and the last "
@@ -208,13 +209,16 @@ def due(now=None):
     """Background sessions that hooks/requests_reinject.py flagged as above the threshold. A flagged session
     was already told to write its hand-over; it is replaced when (a) it is still the flagged conversation,
     (b) its task.md changed after the flag, (c) it is not working, and (d) its transcript has been quiet for
-    config "handover_quiet_min" minutes (default 3: the user may be typing to it). Otherwise it waits for the
+    config "handover_quiet_min" minutes (default 3: the user may be typing to it). (d) is dropped once the
+    flag is older than "handover_max_wait_min" (default 10): a session that keeps getting messages was never
+    quiet for 3 minutes and waited 12 minutes past its hand-over (2026-11-26). Otherwise it waits for the
     next tick; one that never writes the hand-over is caught by the daily `check`."""
     flags = read_due()
     if not flags:
         return ""
     now = now or time.time()
     quiet = float(session.cfg().get("handover_quiet_min", 3)) * 60
+    max_wait = float(session.cfg().get("handover_max_wait_min", 10)) * 60
     rows = session.rows_all()
     out = []
     for name, rec in list(flags.items()):
@@ -231,7 +235,7 @@ def due(now=None):
             out.append("%s: hand-over not written yet" % name)
             continue
         src = transcript(r["sessionId"])
-        if src and now - src.stat().st_mtime < quiet:
+        if src and now - src.stat().st_mtime < quiet and now - float(rec.get("ts", 0)) < max_wait:
             out.append("%s: active less than %g minutes ago, waits" % (name, quiet / 60))
             continue
         flags.pop(name)

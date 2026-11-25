@@ -1397,6 +1397,37 @@ def main():
         rc, out, err = run([S, "names"], env=envl)
         check("session names: `names` leaves one row per topic (an older stopped row is removed, the running one kept)",
               "claude rm ido" in out and "claude rm idn" not in out, out + err)
+        # the cloud list (the Claude app's sidebar, claude.ai/code): rename and rm change only the local list, so
+        # the kit renames the kept row there and archives the other rows of the same topic (2026-11-26)
+        for jid, b, cw in (("idn", "cse_keep", hw / "managers" / "study"), ("ido", "cse_old", hw / "managers" / "study"),
+                           ("idx", "cse_mine", tmp)):
+            (cdir / "jobs" / jid).mkdir(parents=True, exist_ok=True)
+            (cdir / "jobs" / jid / "state.json").write_text(json.dumps({"bridgeSessionId": b, "cwd": str(cw)}), encoding="utf-8")
+        cj = tmp / "cloud.json"
+        cj.write_text(json.dumps([
+            {"id": "cse_keep", "status": "active", "title": "auto-title", "connection_status": "connected", "environment_kind": "bridge"},
+            {"id": "cse_old", "status": "active", "title": "課｜讀書", "connection_status": "disconnected", "environment_kind": "bridge"},
+            {"id": "cse_gone", "status": "active", "title": "課｜讀書", "connection_status": "disconnected", "environment_kind": "bridge"},
+            {"id": "cse_live2", "status": "active", "title": "課｜讀書", "connection_status": "connected", "environment_kind": "bridge"},
+            {"id": "cse_mine", "status": "active", "title": "my own work", "connection_status": "disconnected", "environment_kind": "bridge"},
+            {"id": "cse_arch", "status": "archived", "title": "study", "connection_status": "disconnected", "environment_kind": "bridge"},
+        ], ensure_ascii=False), encoding="utf-8")
+        rc, out, err = run([S, "cloud"], env=dict(envw, SBK_CLOUD_JSON=str(cj)))
+        calls = json.loads(Path(str(cj) + ".calls").read_text(encoding="utf-8"))
+        check("cloud list: the kept row gets the topic's name, older rows of the topic are archived (one left by rm found by "
+              "its title), a connected row, the user's own rows and archived rows are not touched",
+              ["PUT", "/v1/code/sessions/cse_keep", {"title": "課｜讀書"}] in calls
+              and ["POST", "/v1/code/sessions/cse_old/archive", {}] in calls
+              and ["POST", "/v1/code/sessions/cse_gone/archive", {}] in calls
+              and not any("cse_live2" in c[1] or "cse_mine" in c[1] or "cse_arch" in c[1] for c in calls) and len(calls) == 3,
+              out + err + json.dumps(calls, ensure_ascii=False))
+        hsrc = (KIT / "entry" / "handover.py").read_text(encoding="utf-8")
+        asrc = (KIT / "entry" / "alarm.py").read_text(encoding="utf-8")
+        ssrc = (KIT / "entry" / "session.py").read_text(encoding="utf-8")
+        check("cloud list: a renewal and a resume archive the old cloud row before `claude rm`; every live tick tidies the list",
+              hsrc.index("session.archive_cloud(old[\"id\"])") < hsrc.index('session.run_claude(["rm", old["id"]]')
+              and ssrc.index('archive_cloud(old["id"])') < ssrc.index('run_claude(["rm", old["id"]]')
+              and "session.cloud_tidy(quiet=True)" in asrc, "")
         (hw / "routes.md").unlink()
         ag(("study", "idle"))
         agents_other = json.loads(agents.read_text(encoding="utf-8"))

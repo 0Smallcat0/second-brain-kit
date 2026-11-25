@@ -5,7 +5,10 @@
     session.py list                         the kit's sessions: running now (name, id, status), then stopped ones
                                             that can be resumed
     session.py names [--dry-run]            every kit conversation in the session list gets the name routes.md
-                                            ("## Names in the session list") shows for its folder
+                                            ("## Names in the session list") shows for its folder, in the local
+                                            list and in the cloud list the Claude app and claude.ai/code show
+    session.py cloud [--dry-run]            the cloud list only: one row per topic with its name; older rows of a
+                                            topic (left by a resume, a renewal or `claude rm`) are archived
     session.py open NAME ["first message"]  start NAME in the background in its folder (respects max_sessions);
                                             if NAME has an earlier conversation that stopped, continue that one
     session.py push NAME "text"             put a short message into the running session NAME
@@ -637,6 +640,7 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
             _STOPPED.discard(name)
             # a resumed background conversation is a new row with a new id; the old row would stay in the
             # user's list as a second one for the same topic (its transcript stays either way)
+            archive_cloud(old["id"])  # before rm: the bridge id is read from the job that rm removes
             run_claude(["rm", old["id"]], timeout=60)
             print("resumed %s %s (its earlier conversation continues)" % (name, old["id"]))
             return 0
@@ -752,10 +756,166 @@ def rename_all(apply=True):
             print("%s %s: an older row of the same topic, removed from the list (transcript kept)%s"
                   % (r["name"], r["id"], "" if apply else " (dry run)"))
             if apply:
+                archive_cloud(r["id"])
                 run_claude(["rm", r["id"]], timeout=60)
             done += 1
     if not done:
         print("every kit conversation already shows its name, one row per topic")
+    done += cloud_tidy(apply)
+    return done
+
+
+def _jobs_dir():
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "jobs"
+
+
+def _job_state(job_id):
+    try:
+        return json.loads((_jobs_dir() / job_id / "state.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+class _Cloud:
+    """The cloud record of each Remote Control conversation: the rows of the Claude app's sidebar and of
+    claude.ai/code. `claude rm` and a resume change only the local list; the cloud row stayed and showed as
+    a second, "Offline" row of the same topic (2026-11-26), and a name set in state.json did not reach it.
+    Claude Code itself uses these calls (its bridge: PUT /v1/code/sessions/<cse id> {title},
+    POST /v1/code/sessions/<cse id>/archive) with this computer's claude.ai sign-in. Archive keeps the
+    conversation (claude.ai can still show archived ones); nothing is deleted."""
+    BASE = "https://api.anthropic.com"
+
+    def __init__(self):
+        try:
+            base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+            self.token = json.loads((base / ".credentials.json").read_text(encoding="utf-8"))["claudeAiOauth"]["accessToken"]
+        except Exception:
+            self.token = None  # macOS keeps it in the keychain: the cloud list is then left as it is
+
+    def call(self, method, path, body=None):
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(self.BASE + path, method=method,
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Authorization": "Bearer " + self.token,
+                                              "Content-Type": "application/json",
+                                              "anthropic-version": "2023-06-01", "anthropic-client-platform": "cli",
+                                              "User-Agent": "second-brain-kit"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if raw else None)
+        except urllib.error.HTTPError as e:
+            return e.code, None
+        except Exception:
+            return 0, None
+
+    def sessions(self):
+        out, cur = [], None
+        for _ in range(10):
+            st, d = self.call("GET", "/v1/code/sessions?limit=100" + ("&cursor=" + cur if cur else ""))
+            if st != 200 or not isinstance(d, dict):
+                return None
+            out += d.get("data") or []
+            cur = d.get("next_cursor")
+            if not cur:
+                break
+        return out
+
+
+def archive_cloud(job_id):
+    """Archive the cloud row of local job JOB_ID (its bridge id is read before `claude rm` removes the job)."""
+    b = _job_state(job_id).get("bridgeSessionId")
+    if not b or dry() or os.environ.get("SBK_CLOUD_JSON"):
+        return False
+    c = _Cloud()
+    if not c.token:
+        return False
+    st, _ = c.call("POST", "/v1/code/sessions/%s/archive" % b, {})
+    return st in (200, 409)
+
+
+def cloud_tidy(apply=True, rows=None, quiet=False):
+    """One cloud row per kit topic, with the name routes.md shows. A row belongs to a topic by its local job
+    (state.json bridgeSessionId and cwd), or, once `claude rm` removed that job, by its title being the
+    topic's name or folder id. Per topic the row of the kept local conversation (running, else newest)
+    stays and gets its name; every other row of that topic is archived, except one still connected (a
+    conversation that runs). Rows that are not the kit's are not touched."""
+    test = os.environ.get("SBK_CLOUD_JSON")
+    if dry() and not test:
+        return 0
+    c = _Cloud()
+    calls = []
+    if test:  # tests: the list from a file; calls are recorded in <file>.calls instead of sent
+        sess = json.loads(Path(test).read_text(encoding="utf-8"))
+        c.call = lambda m, pth, body=None: (calls.append([m, pth, body]), (200, None))[1]
+    else:
+        if not c.token:
+            if not quiet:
+                print("cloud list: no claude.ai sign-in file here; left as it is")
+            return 0
+        sess = c.sessions()
+        if sess is None:
+            if not quiet:
+                print("cloud list: could not be read; left as it is")
+            return 0
+    rows = rows if rows is not None else rows_all()
+    keep = {}
+    for r in rows:
+        k = keep.get(r["name"])
+        if k is None or (r["alive"], r["startedAt"]) > (k["alive"], k["startedAt"]):
+            keep[r["name"]] = r
+    keep_bridge = {n: _job_state(r["id"]).get("bridgeSessionId") for n, r in keep.items()}
+    by_bridge = {}
+    try:
+        for sp in _jobs_dir().glob("*/state.json"):
+            try:
+                d = json.loads(sp.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if d.get("bridgeSessionId"):
+                by_bridge[d["bridgeSessionId"]] = _owner(d.get("cwd", ""))
+    except Exception:
+        pass
+    titles = {}
+    for name in keep:
+        titles[name] = name
+        titles[display(name)] = name
+    mine = []
+    for s in sess:
+        if s.get("status") == "archived" or s.get("environment_kind", "bridge") != "bridge":
+            continue
+        sid, title = s.get("id", ""), s.get("title") or ""
+        topic = by_bridge[sid] if sid in by_bridge else titles.get(title, "")
+        if topic and topic in keep:
+            mine.append((topic, s))
+    for name in keep:  # kept conversation without a known cloud row: keep that topic's newest row
+        if not any(keep_bridge.get(name) == s.get("id") for t, s in mine if t == name):
+            cands = [s for t, s in mine if t == name]
+            if cands:
+                keep_bridge[name] = max(cands, key=lambda s: s.get("updated_at") or "").get("id")
+    done = 0
+    for topic, s in mine:
+        sid, title = s.get("id", ""), s.get("title") or ""
+        want = display(topic)
+        if keep_bridge.get(topic) == sid:
+            if title != want:
+                print("cloud %s %s: %s -> %s%s" % (topic, sid[-8:], title, want, "" if apply else " (dry run)"))
+                if apply:
+                    c.call("PUT", "/v1/code/sessions/%s" % sid, {"title": want})
+                done += 1
+            continue
+        if s.get("connection_status") == "connected":
+            continue  # a conversation that runs is never archived; the next tidy sees it again
+        print("cloud %s %s: an older row of the same topic (%s), archived%s"
+              % (topic, sid[-8:], title, "" if apply else " (dry run)"))
+        if apply:
+            c.call("POST", "/v1/code/sessions/%s/archive" % sid, {})
+        done += 1
+    if test:
+        Path(test + ".calls").write_text(json.dumps(calls, ensure_ascii=False), encoding="utf-8")
+    if not done and not quiet:
+        print("cloud list: one row per topic, each with its name")
     return done
 
 
@@ -814,6 +974,8 @@ def main():
                 print("%-14s %-9s %-5s %s" % (name, old["id"], "stopped", "(continues when work arrives)"))
     elif cmd == "names":
         rename_all(apply="--dry-run" not in a)
+    elif cmd == "cloud":
+        cloud_tidy(apply="--dry-run" not in a)
     elif cmd == "open" and len(a) >= 2:
         sys.exit(open_session(a[1], " ".join(a[2:])))
     elif cmd == "push" and len(a) >= 3:

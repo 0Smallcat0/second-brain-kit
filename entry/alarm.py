@@ -327,6 +327,11 @@ def tick(now):
         res = handover.due()
         if res:
             print("handover: " + res)
+    try:  # one row per topic, with its name, in the Claude app's list too (rows a renewal or resume left)
+        if session.cfg().get("routing") == "live" and session.cloud_tidy(quiet=True):
+            print("cloud list tidied")
+    except Exception as e:
+        print("cloud list: %r" % (e,))
     if len(rows) > int(session.cfg().get("alarm_rows_warn", MAX_ROWS)):
         print("WARNING: %d alarm rows. Alarms multiply; delete the ones nobody acts on." % len(rows))
 
