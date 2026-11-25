@@ -9,6 +9,10 @@
                                             list and in the cloud list the Claude app and claude.ai/code show
     session.py cloud [--dry-run]            the cloud list only: one row per topic with its name; older rows of a
                                             topic (left by a resume, a renewal or `claude rm`) are archived
+    session.py models [--dry-run]           every topic's kept conversation gets the model and effort config.json
+                                            "session_models" gives it: a stopped one in its respawn flags, an idle
+                                            one is stopped (it continues on the new model when work arrives), a
+                                            busy one is listed and changed at its next resume or renewal
     session.py open NAME ["first message"]  start NAME in the background in its folder (respects max_sessions);
                                             if NAME has an earlier conversation that stopped, continue that one
     session.py push NAME "text"             put a short message into the running session NAME
@@ -776,6 +780,74 @@ def _job_state(job_id):
         return {}
 
 
+def _flag_pairs(fl):
+    out = {}
+    for k in ("--model", "--effort"):
+        if k in fl and fl.index(k) + 1 < len(fl):
+            out[k[2:]] = fl[fl.index(k) + 1]
+    return out
+
+
+def apply_models(apply=True):
+    """Make each topic's conversation run on the model and effort of config.json "session_models" (model_args).
+    A new or resumed conversation gets them from its command line; one that already exists keeps what it
+    started with (2026-11-26: a table change did not reach the running topics). Per topic the kept row
+    (running, else newest): stopped -> its respawnFlags in state.json get the new --model/--effort; idle with
+    nothing waiting in its inbox -> stopped, so the next work resumes it with the new flags; busy -> listed."""
+    import ast
+    rows = rows_all()
+    keep = {}
+    for r in rows:
+        k = keep.get(r["name"])
+        if k is None or (r["alive"], r["startedAt"]) > (k["alive"], k["startedAt"]):
+            keep[r["name"]] = r
+    changed = 0
+    for name in sorted(keep):
+        r = keep[name]
+        want_l = model_args(name)
+        want = _flag_pairs(want_l)
+        p = _jobs_dir() / r["id"] / "state.json"
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            d = {}
+        flags = d.get("respawnFlags")
+        try:
+            fl = ast.literal_eval(flags) if isinstance(flags, str) else flags
+        except Exception:
+            fl = None
+        fl = fl if isinstance(fl, list) else []
+        have = _flag_pairs(fl)
+        show = lambda x: "%s/%s" % (x.get("model", "default"), x.get("effort", "default"))
+        if have == want:
+            print("%-16s %-9s %s (as set)" % (name, r["id"], show(have)))
+            continue
+        changed += 1
+        if r["alive"] and (r["status"] != "idle" or unticked(name)):
+            print("%-16s %-9s %s -> %s: busy, changes at its next resume or renewal (run models again later)"
+                  % (name, r["id"], show(have), show(want)))
+            continue
+        if r["alive"]:
+            if apply:
+                stop(name, rows)
+        for k in ("--model", "--effort"):
+            while k in fl:
+                i = fl.index(k)
+                del fl[i:i + 2]
+        fl += want_l
+        print("%-16s %-9s %s -> %s%s%s" % (name, r["id"], show(have), show(want),
+                                        " (stopped; continues on it when work arrives)" if r["alive"] else "",
+                                        "" if apply else " (dry run)"))
+        if apply and not dry() and d:
+            d["respawnFlags"] = repr(fl) if isinstance(flags, str) else fl
+            tmp = p.with_suffix(".json.sbk-tmp")
+            tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(str(tmp), str(p))
+    if not changed:
+        print("every topic runs on the model and effort session_models gives it")
+    return changed
+
+
 class _Cloud:
     """The cloud record of each Remote Control conversation: the rows of the Claude app's sidebar and of
     claude.ai/code. `claude rm` and a resume change only the local list; the cloud row stayed and showed as
@@ -976,6 +1048,8 @@ def main():
         rename_all(apply="--dry-run" not in a)
     elif cmd == "cloud":
         cloud_tidy(apply="--dry-run" not in a)
+    elif cmd == "models":
+        apply_models(apply="--dry-run" not in a)
     elif cmd == "open" and len(a) >= 2:
         sys.exit(open_session(a[1], " ".join(a[2:])))
     elif cmd == "push" and len(a) >= 3:

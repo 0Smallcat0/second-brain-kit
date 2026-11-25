@@ -1421,6 +1421,45 @@ def main():
               and ["POST", "/v1/code/sessions/cse_gone/archive", {}] in calls
               and not any("cse_live2" in c[1] or "cse_mine" in c[1] or "cse_arch" in c[1] for c in calls) and len(calls) == 3,
               out + err + json.dumps(calls, ensure_ascii=False))
+        # models: a table change reaches conversations that already exist (2026-11-26: they kept their start flags)
+        mcfg = json.loads((hw / "config.json").read_text(encoding="utf-8"))
+        (hw / "config.json").write_text(json.dumps(dict(mcfg, session_models={"topic": {"model": "sonnet", "effort": "medium"},
+                                                                               "study": {"model": "fable", "effort": "high"}})),
+                                        encoding="utf-8")
+        for n in ("study", "alpha", "beta"):
+            (hw / "managers" / n).mkdir(parents=True, exist_ok=True)
+            (hw / "inbox" / (n + ".md")).write_text("- [x] L0010 | x | go\n", encoding="utf-8")
+        agents.write_text(json.dumps([
+            {"id": "ms1", "name": "study", "state": "stopped", "kind": "background", "cwd": str(hw / "managers" / "study"),
+             "startedAt": 1, "sessionId": "sess-m1"},
+            {"pid": 9, "id": "ma1", "name": "alpha", "status": "idle", "kind": "background", "cwd": str(hw / "managers" / "alpha"),
+             "startedAt": 1, "sessionId": "sess-a1"},
+            {"pid": 10, "id": "mb1", "name": "beta", "status": "busy", "kind": "background", "cwd": str(hw / "managers" / "beta"),
+             "startedAt": 1, "sessionId": "sess-b1"}]), encoding="utf-8")
+        for jid in ("ms1", "ma1", "mb1"):
+            (cdir / "jobs" / jid).mkdir(parents=True, exist_ok=True)
+            (cdir / "jobs" / jid / "state.json").write_text(json.dumps(
+                {"respawnFlags": ["-n", "x", "--model", "opus", "--add-dir", "v"], "y": 2}), encoding="utf-8")
+        rc, out, err = run([S, "models", "--dry-run"], env=envl)
+        check("session models: dry run lists each topic (stopped: new flags; idle: stopped; busy: later) and changes nothing",
+              "study" in out and "opus/default -> fable/high" in out and "claude stop ma1" not in out
+              and "busy, changes at its next resume" in out
+              and json.loads((cdir / "jobs" / "ms1" / "state.json").read_text(encoding="utf-8"))["respawnFlags"][3] == "opus",
+              out + err)
+        rc, out, err = run([S, "models"], env=envl)
+        check("session models: an idle topic whose model differs is stopped (it resumes with model_args); a busy one is not",
+              "claude stop ma1" in out and "claude stop mb1" not in out, out + err)
+        agents.write_text(json.dumps([
+            {"id": "ms1", "name": "study", "state": "stopped", "kind": "background", "cwd": str(hw / "managers" / "study"),
+             "startedAt": 1, "sessionId": "sess-m1"}]), encoding="utf-8")
+        rc, out, err = run([S, "models"], env=envw)
+        stm = json.loads((cdir / "jobs" / "ms1" / "state.json").read_text(encoding="utf-8"))
+        rc2, out2, err2 = run([S, "models"], env=envw)
+        check("session models: a stopped topic's respawn flags get the new model and effort, the rest kept; a second run "
+              "finds nothing to change",
+              stm["respawnFlags"] == ["-n", "x", "--add-dir", "v", "--model", "fable", "--effort", "high"] and stm["y"] == 2
+              and "fable/high (as set)" in out2, out + err + out2 + json.dumps(stm))
+        (hw / "config.json").write_text(json.dumps(mcfg), encoding="utf-8")
         hsrc = (KIT / "entry" / "handover.py").read_text(encoding="utf-8")
         asrc = (KIT / "entry" / "alarm.py").read_text(encoding="utf-8")
         ssrc = (KIT / "entry" / "session.py").read_text(encoding="utf-8")
