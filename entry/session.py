@@ -13,6 +13,10 @@
                                             "session_models" gives it: a stopped one in its respawn flags, an idle
                                             one is stopped (it continues on the new model when work arrives), a
                                             busy one is listed and changed at its next resume or renewal
+    session.py retire [--dry-run]           a topic whose work is over leaves the session list (transcript and
+                                            folder kept): its end date in routes.md ("## When a topic ends") has
+                                            passed and it has no open tracker item, inbox line, alarm still to
+                                            come or owner-todo row; its routes.md row moves to "## Retired"
     session.py open NAME ["first message"]  start NAME in the background in its folder (respects max_sessions);
                                             if NAME has an earlier conversation that stopped, continue that one
     session.py push NAME "text"             put a short message into the running session NAME
@@ -848,6 +852,115 @@ def apply_models(apply=True):
     return changed
 
 
+def _section_rows(text, title):
+    """Cells of the table rows under '## <title>' (up to the next '## '), header and rule rows left out."""
+    sec = re.split(r"(?m)^## " + re.escape(title) + r"[^\n]*\n", text, maxsplit=1)
+    if len(sec) < 2:
+        return []
+    out = []
+    for line in sec[1].split("\n## ")[0].splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
+        if cells and not all(set(c) <= set("-: ") for c in cells) and cells[0] not in ("session", "主題"):
+            out.append(cells)
+    return out
+
+
+def retire_check(name, now, text_routes=None):
+    """Why NAME is still needed (a list of reasons; empty = it may be retired)."""
+    import alarm
+    why = []
+    home = send.home()
+    routes = text_routes if text_routes is not None else (home / "routes.md").read_text(encoding="utf-8")
+    ends = {c[0]: c[1] for c in _section_rows(routes, "When a topic ends") if len(c) >= 2}
+    end = ends.get(name, "")
+    try:
+        if not end:
+            why.append("no end date in routes.md")
+        elif datetime.datetime.strptime(end[:10], "%Y-%m-%d").date() >= now.date():
+            why.append("ends " + end[:10])
+    except ValueError:
+        why.append("end date not readable: " + end)
+    _, items = send.ledger.load()
+    mine = [i[0] for i in items if i[1].strip() in ("open", "dispatched:" + name)]
+    if mine:
+        why.append("open tracker items " + ", ".join(mine[:5]) + ("..." if len(mine) > 5 else ""))
+    if unticked(name):
+        why.append("unticked inbox lines")
+    for row in alarm.read_rows():
+        if row["to"] != name:
+            continue
+        if not row["when"].lower().startswith("once"):
+            why.append("alarm %s (%s)" % (row["id"], row["when"]))
+            continue
+        res = alarm.due_time(row["when"], now)
+        if res and res[0] > now:
+            why.append("alarm %s (%s)" % (row["id"], row["when"]))
+    try:
+        todo = (home / "owner-todo.md").read_text(encoding="utf-8")
+    except Exception:
+        todo = ""
+    for line in todo.splitlines():
+        cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
+        if line.strip().startswith("|") and name in cells:
+            why.append("owner-todo row")
+            break
+    return why
+
+
+def retire_topics(apply=True, now=None):
+    """Retire every topic whose work is over (retire_check). Retire = every row of it leaves the session list
+    (its cloud row archived first, `claude rm`; the transcript stays on disk), its routes.md table row moves to
+    "## Retired" (so the entry routes nothing there), its folder stays. A later request that fits it: the entry
+    moves the row back and the next deliver resumes it."""
+    now = now or datetime.datetime.now().replace(second=0, microsecond=0)
+    rp = send.home() / "routes.md"
+    text = rp.read_text(encoding="utf-8")
+    table_rows = {}
+    head = re.split(r"(?m)^## ", text, maxsplit=1)[0]
+    for line in head.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.strip().startswith("|") and len(cells) >= 2 and re.fullmatch(r"[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*", cells[1]) \
+                and cells[1] not in ("session", "maintenance"):
+            table_rows[cells[1]] = line
+    rows = rows_all()
+    gone = 0
+    for name in sorted(table_rows):
+        why = retire_check(name, now, text)
+        if why:
+            print("%-16s kept: %s" % (name, "; ".join(why)))
+            continue
+        mine = [r for r in rows if r["name"] == name]
+        print("%-16s retired: %d row(s) leave the session list, routes.md row to Retired, folder kept%s"
+              % (name, len(mine), "" if apply else " (dry run)"))
+        gone += 1
+        if not apply:
+            continue
+        for r in mine:
+            if r["alive"]:
+                run_claude(["stop", r["id"]], timeout=60)
+            archive_cloud(r["id"])
+            run_claude(["rm", r["id"]], timeout=60)
+        if dry():
+            continue
+        line = table_rows[name]
+        text = text.replace(line + "\n", "", 1)
+        stamp = "%s (retired %s)" % (line.rstrip(), now.strftime("%Y-%m-%d"))
+        if re.search(r"(?m)^## Retired", text):
+            text = re.sub(r"(?m)^(## Retired[^\n]*\n(?:[^\n#][^\n]*\n|\n)*?)(?=## |\Z)",
+                          lambda m: m.group(1).rstrip("\n") + "\n" + stamp + "\n\n", text, count=1)
+        else:
+            text = text.rstrip("\n") + ("\n\n## Retired\nTopics whose work is over (`session.py retire`). A request that "
+                                        "fits one: move its row back up into the table.\n\n" + stamp + "\n")
+        tmp = rp.with_suffix(".md.sbk-tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(str(tmp), str(rp))
+    if not gone:
+        print("no topic to retire")
+    return gone
+
+
 class _Cloud:
     """The cloud record of each Remote Control conversation: the rows of the Claude app's sidebar and of
     claude.ai/code. `claude rm` and a resume change only the local list; the cloud row stayed and showed as
@@ -1050,6 +1163,11 @@ def main():
         cloud_tidy(apply="--dry-run" not in a)
     elif cmd == "models":
         apply_models(apply="--dry-run" not in a)
+    elif cmd == "retire":
+        now = None
+        if "--now" in a:
+            now = datetime.datetime.strptime(a[a.index("--now") + 1], "%Y-%m-%dT%H:%M")
+        retire_topics(apply="--dry-run" not in a, now=now)
     elif cmd == "open" and len(a) >= 2:
         sys.exit(open_session(a[1], " ".join(a[2:])))
     elif cmd == "push" and len(a) >= 3:

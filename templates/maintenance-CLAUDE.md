@@ -22,7 +22,7 @@ Mistakes a program can see at the moment Claude acts belong to hooks; what only 
    When the review is done (or when you wrote a preference), run `python ../../bin/learn.py reviewed`; until then the review is offered again.
 4. Find what was missed: items handed out more than 3 days ago with the inbox line still unticked; task.md lines without a tracker id; items untouched for 14 days or more (list them for the entry).
 5. Check "done": pick a few `done`/`verified` items closed since the last review, open the real thing the evidence names, and see whether it is as the evidence says. If not: `python ../../bin/send.py <that topic> "L00xx evidence does not match: what you opened, what you saw; redo or add evidence" --ledger L00xx`.
-6. Clean up: ticked inbox lines, finished one-off alarms (`python ../../bin/alarm.py --prune`), alarm rows nobody handles (propose removing them).
+6. Clean up: ticked inbox lines, finished one-off alarms (`python ../../bin/alarm.py --prune`), alarm rows nobody handles (propose removing them). Topics whose work is over: give every topic with an end (a course, an application round) its row in routes.md "## When a topic ends", then `python ../../bin/session.py retire --dry-run` and, for the ones it lists as retired, `python ../../bin/session.py retire`; name them in the result.
 7. Record the result as a tracker item for the entry: `python ../../bin/ledger.py add "[review] YYYY-MM-DD: trend lines; preferences N, skills N, hook proposals N, missed N, sent back N"`, then `ledger.py done <id> --evidence "files changed and what you saw in each"`. The entry gives the user the trend line and the decisions that are theirs.
 
 ## Other work

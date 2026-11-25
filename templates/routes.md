@@ -23,6 +23,14 @@ send to a session by the name shown here.
 | entry | entry |
 | maintenance | maintenance |
 
+## When a topic ends
+A topic whose work has an end (a course, an application round) gets its last day here, written by that topic or by
+the weekly review. `session.py retire` takes a topic off the session list once this day has passed and nothing of
+it is left (no open tracker item, inbox line, alarm still to come or owner-todo row); a topic without a row stays.
+
+| session | ends |
+|---|---|
+
 ## Rules
 - Before routing, the entry processes the words: a one-sentence answer is answered directly and not tracked; a correction edits the old tracker line; several jobs become several lines; each line has a goal, a done-when and the owner session, with the user's words kept verbatim.
 - A request that fits two rows: split it, one tracker item each; the entry chains them (the next starts with the previous one's checked result).

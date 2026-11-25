@@ -1460,6 +1460,36 @@ def main():
               stm["respawnFlags"] == ["-n", "x", "--add-dir", "v", "--model", "fable", "--effort", "high"] and stm["y"] == 2
               and "fable/high (as set)" in out2, out + err + out2 + json.dumps(stm))
         (hw / "config.json").write_text(json.dumps(mcfg), encoding="utf-8")
+        # retire: a topic whose end date passed and with nothing left leaves the list; the others stay, with the reason
+        saved_routes = (hw / "routes.md").read_text(encoding="utf-8") if (hw / "routes.md").exists() else None
+        saved_alarms = (hw / "alarms.md").read_text(encoding="utf-8")
+        (hw / "routes.md").write_text("# Routes\n\n| keywords | session | task.md | notes |\n|---|---|---|---|\n"
+                                      "| kit | maintenance | m | fixed |\n| a | omega | s | x |\n| b | alpha | a | x |\n"
+                                      "| c | beta | b | x |\n| d | gamma | g | x |\n\n"
+                                      "## When a topic ends\n\n| session | ends |\n|---|---|\n| omega | 2026-12-01 |\n"
+                                      "| alpha | 2026-12-01 |\n| beta | 2027-02-01 |\n\n## Rules\n- x\n", encoding="utf-8")
+        (hw / "alarms.md").write_text(saved_alarms.rstrip("\n") + "\n| Z91 | once 2026-12-20 09:00 | alpha | later |\n", encoding="utf-8")
+        for n in ("omega", "alpha", "beta", "gamma"):
+            (hw / "managers" / n).mkdir(parents=True, exist_ok=True)
+            (hw / "inbox" / (n + ".md")).write_text("- [x] L0010 | x | go\n", encoding="utf-8")
+        agents.write_text(json.dumps([
+            {"id": "rs1", "name": "omega", "state": "stopped", "kind": "background", "cwd": str(hw / "managers" / "omega"),
+             "startedAt": 1, "sessionId": "sess-rs1"}]), encoding="utf-8")
+        rc, out, err = run([S, "retire", "--dry-run", "--now", "2026-12-10T09:00"], env=envl)
+        check("session retire: dry run retires only the topic past its end with nothing left; the others say why they stay",
+              "omega            retired" in out and "alarm Z91" in out and "beta             kept: ends 2027-02-01" in out
+              and "gamma            kept: no end date" in out and "maintenance" not in out and "---" not in out
+              and "claude rm" not in out, out + err)
+        rc, out, err = run([S, "retire", "--now", "2026-12-10T09:00"], env=envw)
+        rt = (hw / "routes.md").read_text(encoding="utf-8")
+        check("session retire: the topic's rows leave the list (claude rm), its routes.md row moves to Retired, the folder stays",
+              "| a | omega | s | x |\n" not in rt.split("## When")[0] and "## Retired" in rt
+              and "| a | omega | s | x | (retired 2026-12-10)" in rt and (hw / "managers" / "omega").is_dir(), out + err + rt)
+        if saved_routes is None:
+            (hw / "routes.md").unlink()
+        else:
+            (hw / "routes.md").write_text(saved_routes, encoding="utf-8")
+        (hw / "alarms.md").write_text(saved_alarms, encoding="utf-8")
         hsrc = (KIT / "entry" / "handover.py").read_text(encoding="utf-8")
         asrc = (KIT / "entry" / "alarm.py").read_text(encoding="utf-8")
         ssrc = (KIT / "entry" / "session.py").read_text(encoding="utf-8")
