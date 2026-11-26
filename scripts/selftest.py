@@ -1381,6 +1381,18 @@ def main():
         check("session names: the name shown comes from routes.md (resume and push use it; the folder stays the id)",
               "--resume sess-s --bg -n 課｜讀書" in out and "課｜讀書 入口 other" in out2, out + err + out2 + err2)
         (hw / "routes.md").unlink()
+        # start line: <SBK_HOME>/local/start_line.py's first printed line is added to every start message
+        (hw / "local").mkdir(exist_ok=True)
+        (hw / "local" / "start_line.py").write_text("print('Channels: ToolX OUT until 12-01 12:00')\nprint('line-two')\n",
+                                                   encoding="utf-8")
+        intro_cmd = ["-c", "import sys; sys.path.insert(0, %r); import session; print(session.intro('study'))" % str(KIT / "entry")]
+        rc, out, err = run(intro_cmd, env=envl)
+        check("start line: the first line local/start_line.py prints is in the start message",
+              "Channels: ToolX OUT until 12-01 12:00" in out and "line-two" not in out, out + err)
+        (hw / "local" / "start_line.py").write_text("import sys\nprint('broken')\nsys.exit(3)\n", encoding="utf-8")
+        rc, out, err = run(intro_cmd, env=envl)
+        check("start line: a start_line.py that fails adds nothing", rc == 0 and "broken" not in out, out + err)
+        (hw / "local" / "start_line.py").unlink()
         # names: an existing conversation with an auto title is renamed in its state.json (no rename command exists)
         (hw / "routes.md").write_text("## Names in the session list\n\n| session | shown as |\n|---|---|\n| study | 課｜讀書 |\n",
                                       encoding="utf-8")

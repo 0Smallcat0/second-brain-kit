@@ -523,7 +523,26 @@ def intro(name, first=""):
            "(the start-up notice shows them), do the work, close tracker items with evidence and report back to "
            "the entry (SendMessage to \"%s\" if it is running). Ask no questions: write what only the user can "
            "do as CLAUDE.md says." % (who, display("entry")))
+    line = start_line()
+    if line:
+        txt += " " + line
     return txt + ((" " + first) if first else "")
+
+
+def start_line():
+    """Optional <SBK_HOME>/local/start_line.py: the first line it prints goes into every start message, so a
+    session knows a fact it needs before it hands work out (for example which helper tools are out of quota
+    until when). Missing, failing or slower than 30 s: nothing is added."""
+    p = send.home() / "local" / "start_line.py"
+    if not p.is_file():
+        return ""
+    try:
+        r = subprocess.run([sys.executable, "-X", "utf8", str(p)], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=30, stdin=subprocess.DEVNULL)
+    except Exception:
+        return ""
+    lines = (r.stdout or "").strip().splitlines()
+    return lines[0].strip()[:300] if r.returncode == 0 and lines else ""
 
 
 def wake_ok(name, c, now):
