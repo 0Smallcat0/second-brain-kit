@@ -71,7 +71,18 @@ def in_background():
 
 def scope_of(cwd):
     """Which conversation this is: 'entry' (the entry folder), 'topic:<name>' (a topic or the maintenance
-    folder under managers/), 'main' (inside the notes folder) or None."""
+    folder under managers/), 'main' (inside the notes folder) or None. The folder the session started in
+    (CLAUDE_PROJECT_DIR) decides first: a topic session that has cd'ed into the notes folder is still that
+    topic (11-26: career's hand-over was filed as 'main' into <SBK_HOME>/task.md and never renewed)."""
+    start = os.environ.get("CLAUDE_PROJECT_DIR")
+    if start and Path(start).resolve() != Path(cwd).resolve():
+        s = scope_of_dir(start)
+        if s[0] and s[0] != "main":
+            return s
+    return scope_of_dir(cwd)
+
+
+def scope_of_dir(cwd):
     try:
         here = Path(cwd).resolve()
         entry = (home() / "entry").resolve()

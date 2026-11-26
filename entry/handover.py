@@ -28,6 +28,7 @@ Sessions in a window (the Basic main conversation, an entry the user typed into)
 by a script: hooks/requests_reinject.py tells Claude there to write the hand-over into one fixed
 task.md and records it in state/handover.json; the next conversation in that folder picks it up by itself.
 """
+import datetime
 import json
 import os
 import re
@@ -66,6 +67,85 @@ def size_of(path):
     return conversation_tokens(path)
 
 
+def tail_tokens(path, chunk=1 << 20):
+    """Like size_of, from the last MB of the transcript only (the tick looks at every running session)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - chunk))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return 0
+    for line in reversed(lines):
+        if '"usage"' not in line or '"assistant"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        u = (rec.get("message") or {}).get("usage") if rec.get("type") == "assistant" else None
+        if isinstance(u, dict):
+            return sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
+                                                     "cache_creation_input_tokens", "output_tokens"))
+    return 0
+
+
+FINISHED = re.compile(r"<task-id>([\w-]+)</task-id>.*?<status>(completed|failed|killed|stopped|cancell?ed)</status>", re.S)
+OUTFILE = re.compile(r"(?:output_file: |Output is being written to: )(\S+?\.output)")
+
+
+def running_work(path):
+    """Background work the conversation started and has not heard back from: an Agent run in the
+    background, a command moved to the background, a workflow. [(id, output file or "", start time)].
+    A conversation replaced while these run loses their results (career 11-26, three times)."""
+    started, done = {}, set()
+    try:
+        fh = open(path, encoding="utf-8", errors="replace")
+    except (OSError, TypeError):
+        return []
+    with fh:
+        for line in fh:
+            if "<task-id>" in line:
+                done.update(m.group(1) for m in FINISHED.finditer(line.replace("\\n", "\n")))
+            if '"toolUseResult"' not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            r = rec.get("toolUseResult")
+            if not isinstance(r, dict):
+                continue
+            tid = r.get("backgroundTaskId") or (r.get("agentId") if r.get("isAsync") else None)
+            if not tid and r.get("taskId") and r.get("status") in ("async_launched", "running", "started"):
+                tid = r.get("taskId")
+            if not tid:
+                continue
+            m = OUTFILE.search(json.dumps((rec.get("message") or {}).get("content"), ensure_ascii=False).replace("\\\\", "\\"))
+            started[str(tid)] = (m.group(1) if m else "", rec.get("timestamp") or "")
+    return [(t, o, ts) for t, (o, ts) in started.items() if t not in done]
+
+
+def worker_wait(path, now=None):
+    """'' when the conversation may be replaced now; else why it waits: background work still running
+    that started less than config "handover_worker_max_min" (default 60) minutes ago. Older ones are
+    written into the words file at the replacement, with their output files."""
+    work = running_work(path) if path else []
+    if not work:
+        return ""
+    now = now or time.time()
+    limit = float(session.cfg().get("handover_worker_max_min", 60)) * 60
+    young = []
+    for tid, _o, ts in work:
+        try:
+            t0 = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+        except Exception:
+            t0 = now
+        if now - t0 < limit:
+            young.append(tid)
+    return ("%d background task(s) still running (%s)" % (len(young), ", ".join(young[:5]))) if young else ""
+
+
 def words(path, out, replies=20):
     """The user's words, messages from other sessions (the entry), and the last replies, oldest first."""
     mine, other, said = [], [], []
@@ -94,6 +174,10 @@ def words(path, out, replies=20):
     parts += ["%d. %s" % (i + 1, m) for i, m in enumerate(mine)] or ["(none)"]
     parts += ["", "## Messages from other sessions and the kit's start prompts (not the user's words)", ""]
     parts += ["- " + m for m in other] or ["(none)"]
+    work = running_work(path)
+    if work:  # their results land in these files; the old conversation no longer hears of them
+        parts += ["", "## Background work still running at the hand-over (read its output file when it ends)", ""]
+        parts += ["- %s started %s, output: %s" % (t, ts, o or "(no file named)") for t, o, ts in work]
     parts += ["", "## Last replies of the old conversation", ""]
     parts += ["- " + m for m in said[-replies:]] or ["(none)"]
     Path(out).write_text("\n".join(parts) + "\n", encoding="utf-8")
@@ -118,6 +202,9 @@ def run(name, wait_min=None):
         return "NOT-RUNNING: " + name
     if old["alive"] and old["status"] == "busy":
         return "BUSY: %s is working" % name
+    why = worker_wait(transcript(old["sessionId"]))
+    if why:
+        return "BUSY: %s has %s" % (name, why)
     d = session.folder(name)
     task = d / "task.md"
     before = task.stat().st_mtime if task.exists() else 0
@@ -213,29 +300,49 @@ def due(now=None):
     flag is older than "handover_max_wait_min" (default 10): a session that keeps getting messages was never
     quiet for 3 minutes and waited 12 minutes past its hand-over (2026-11-26). Otherwise it waits for the
     next tick; one that never writes the hand-over is caught by the daily `check`."""
-    flags = read_due()
-    if not flags:
-        return ""
     now = now or time.time()
+    flags = read_due()
+    rows = session.rows_all()
+    out = flag_large(flags, rows, now)
+    if not flags:
+        return "; ".join(out)
     quiet = float(session.cfg().get("handover_quiet_min", 3)) * 60
     max_wait = float(session.cfg().get("handover_max_wait_min", 10)) * 60
-    rows = session.rows_all()
-    out = []
+    busy_max = float(session.cfg().get("handover_busy_max_min", 30)) * 60
     for name, rec in list(flags.items()):
         r = latest(name, rows)
         if not r or (rec.get("session") and r["sessionId"] and rec["session"] != r["sessionId"]):
             flags.pop(name)
             out.append("%s: no longer that conversation, flag dropped" % name)
             continue
-        if r["alive"] and r["status"] == "busy":
-            out.append("%s: working, waits" % name)
-            continue
         task = session.folder(name) / "task.md"
-        if not (task.exists() and task.stat().st_mtime > float(rec.get("ts", 0))):
+        asked = float(rec.get("asked", 0))
+        written = task.exists() and task.stat().st_mtime > max(float(rec.get("ts", 0)), asked)
+        busy = r["alive"] and r["status"] == "busy"
+        if busy:
+            # a session that is always working never reaches an idle moment (contest 11-26, flagged 15:27,
+            # "working, waits" all evening): after handover_busy_max_min it is asked once more to write the
+            # hand-over and stop; once that is written and another handover_busy_max_min has passed, it is
+            # replaced although busy (what it was doing is in its task.md)
+            if not asked and now - float(rec.get("ts", 0)) > busy_max:
+                if session.dry() or session.push(name, HAND):
+                    rec["asked"] = now
+                    flags[name] = rec
+                    write_due(flags)
+                out.append("%s: working since the flag, asked again to write the hand-over" % name)
+                continue
+            if not (asked and written and now - asked > busy_max):
+                out.append("%s: working, waits" % name)
+                continue
+        elif not written:
             out.append("%s: hand-over not written yet" % name)
             continue
         src = transcript(r["sessionId"])
-        if src and now - src.stat().st_mtime < quiet and now - float(rec.get("ts", 0)) < max_wait:
+        why = worker_wait(src, now)
+        if why:
+            out.append("%s: %s, waits" % (name, why))
+            continue
+        if not busy and src and now - src.stat().st_mtime < quiet and now - float(rec.get("ts", 0)) < max_wait:
             out.append("%s: active less than %g minutes ago, waits" % (name, quiet / 60))
             continue
         flags.pop(name)
@@ -243,6 +350,26 @@ def due(now=None):
         out.append("RENEWED (dry run): %s" % name if session.dry() else replace(name, r))
     write_due(flags)
     return "; ".join(out)
+
+
+def flag_large(flags, rows, now):
+    """The hook flags a long conversation only when a prompt arrives; one that keeps working on its own
+    tools and wake-ups was never flagged (otto at 248k, 11-26). The tick flags every running background
+    session above the threshold and asks it for the hand-over."""
+    out, limit = [], threshold()
+    for r in rows:
+        name = r["name"]
+        if not r["alive"] or name in flags or (r.get("kind") and r["kind"] != "background"):
+            continue
+        src = transcript(r["sessionId"])
+        n = tail_tokens(src) if src else 0
+        if n < limit:
+            continue
+        flags[name] = {"ts": now, "session": r["sessionId"] or "", "by": "tick"}
+        write_due(flags)
+        pushed = session.dry() or session.push(name, HAND)
+        out.append("%s: %dk tokens, flagged by the tick%s" % (name, n // 1000, "" if pushed else " (push failed)"))
+    return out
 
 
 def check_all():

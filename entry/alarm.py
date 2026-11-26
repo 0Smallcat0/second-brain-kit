@@ -270,7 +270,8 @@ def report(now):
         res = due_time(row["when"], now)
         if res and (res[1] != "once" or res[0] > now):
             waiting.update((row["to"], m) for m in re.findall(r"\bL\d{3,}\b", row["text"]))
-    for lid, status, _ts, text, _ev in handed:
+    repeat = float(c.get("report_repeat_hours", 24)) * 3600
+    for lid, status, its, text, _ev in handed:
         name = status.split(":", 1)[1].strip()
         if (name, lid) in waiting:
             continue
@@ -284,11 +285,19 @@ def report(now):
         if not src:
             continue
         last = int(src.stat().st_mtime)
-        if now.timestamp() - last < idle or stale.get(lid) == last:
+        if now.timestamp() - last < idle:
+            continue
+        prev = stale.get(lid)
+        if isinstance(prev, (int, float)):  # the older format: the transcript time it was reported at
+            prev = {"item": its, "at": prev}
+        # once reported, an item is told again only when the item itself changed or after a day: the
+        # topic's transcript moves with any other work, which re-reported the same items within the hour
+        # (kiki, 4 items twice, 11-26)
+        if isinstance(prev, dict) and prev.get("item") == its and now.timestamp() - float(prev.get("at", 0)) < repeat:
             continue
         notes.append("Handed to %s, which stopped working at %s without closing it: %s %s"
                      % (name, datetime.datetime.fromtimestamp(last).strftime("%m-%d %H:%M"), lid, text[:200]))
-        mark_stale[lid] = last
+        mark_stale[lid] = {"item": its, "at": int(now.timestamp())}
     sent = ""
     if notes and (session.find("entry") or session.dry()):
         text = ("Report from the alarm tick (nobody asked for it). For a finished item: open the evidence itself; "
@@ -333,9 +342,9 @@ def tick(now):
     told = report(now)
     if told:
         print("report: %d line(s) sent to the entry" % told.count("\n- "))
-    if (send.home() / "state" / "handover_due.json").exists():
-        import handover
-        res = handover.due()
+    if session.cfg().get("routing") == "live" or (send.home() / "state" / "handover_due.json").exists():
+        import handover  # also flags running sessions above the hand-over size (no prompt needed)
+        res = handover.due(now.timestamp())
         if res:
             print("handover: " + res)
     try:  # one row per topic, with its name, in the Claude app's list too (rows a renewal or resume left)

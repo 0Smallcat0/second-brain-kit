@@ -6,6 +6,7 @@ folder, and prints PASS / FAIL per case. Nothing outside the temp folder is touc
 """
 import datetime
 import json
+import time
 import os
 import re
 import shutil
@@ -1641,6 +1642,60 @@ def main():
         rc, out, err = run([HO, "due"], env=envd)
         check("hand-over due: a flag left by an earlier conversation is dropped, the fresh one is not replaced again",
               "flag dropped" in out and "RENEWED" not in out and not flag.exists(), out + err)
+        # L0854 E: a topic session that cd'ed out of its folder still hands over as that topic
+        rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="w7", cwd=str(tmp)),
+                         dict(envb, CLAUDE_PROJECT_DIR=str(hb / "managers" / "work")))
+        fl = json.loads(flag.read_text(encoding="utf-8")) if flag.exists() else {}
+        check("hand-over: the folder the session started in names it, not the folder it cd'ed into (career 11-26 was filed as 'main')",
+              "work" in fl and "main" not in fl and out.strip()
+              and str((hb / "managers" / "work" / "task.md").resolve()) in json.loads(out)["hookSpecificOutput"]["additionalContext"],
+              out + str(fl))
+        # L0854 F: a session that is always busy is asked again, then replaced once its hand-over is written
+        cc = tmp / "cc-home"
+        (cc / "projects" / "p").mkdir(parents=True)
+        sid_w = "33333333-aaaa-bbbb-cccc-000000000003"
+        row_w = {"id": "w1", "name": "work", "kind": "background", "cwd": str(hb / "managers" / "work"), "pid": 4243,
+                 "status": "busy", "startedAt": 5, "sessionId": sid_w}
+        agb.write_text(json.dumps([row_w]), encoding="utf-8")
+        envw2 = dict(envd, CLAUDE_CONFIG_DIR=str(cc))
+        tw = cc / "projects" / "p" / (sid_w + ".jsonl")
+        jl(tw, [user("go on"), usage(1000)])
+        flag.write_text(json.dumps({"work": {"ts": time.time() - 7200, "session": sid_w}}), encoding="utf-8")
+        rc, out, err = run([HO, "due"], env=envw2)
+        fl = json.loads(flag.read_text(encoding="utf-8")) if flag.exists() else {}
+        check("hand-over due: a session busy since long after its flag is asked again to write the hand-over",
+              "asked again" in out and fl.get("work", {}).get("asked"), out + err)
+        fl["work"]["asked"] = time.time() - 3600
+        flag.write_text(json.dumps(fl), encoding="utf-8")
+        tkw = hb / "managers" / "work" / "task.md"
+        tkw.write_text("# Now\n", encoding="utf-8")
+        os.utime(tkw, (time.time() - 1800, time.time() - 1800))
+        # L0851 D: background work still running keeps the conversation
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        with open(tw, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "timestamp": now_iso, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "agentId: abc123\noutput_file: C:\\x\\abc123.output"}]},
+                "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "abc123"}}) + "\n")
+        rc, out, err = run([HO, "due"], env=envw2)
+        check("hand-over due: a conversation whose background agent still runs is not replaced (career 11-26 lost results)",
+              "still running (abc123)" in out and "RENEWED" not in out, out + err)
+        with open(tw, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "timestamp": now_iso, "message": {"role": "user", "content":
+                "<task-notification>\n<task-id>abc123</task-id>\n<status>completed</status>\n</task-notification>"}}) + "\n")
+        rc, out, err = run([HO, "due"], env=envw2)
+        check("hand-over due: once the work ended and the hand-over is written, a busy-forever session is replaced",
+              "RENEWED (dry run): work" in out, out + err)
+        # L0854 F / L0849 2: the tick flags a long running session without any prompt
+        jl(tw, [user("go on"), usage(170000)])
+        agb.write_text(json.dumps([dict(row_w, status="idle")]), encoding="utf-8")
+        if flag.exists():
+            flag.unlink()
+        rc, out, err = run([HO, "due"], env=envw2)
+        fl = json.loads(flag.read_text(encoding="utf-8")) if flag.exists() else {}
+        check("hand-over due: the tick flags a running session above the threshold and asks for the hand-over (otto 248k never flagged)",
+              "flagged by the tick" in out and fl.get("work", {}).get("by") == "tick", out + err)
+        flag.unlink()
+        agb.write_text(json.dumps([row_e]), encoding="utf-8")
         # model and effort per session (config.json session_models)
         none_b = tmp / "agents-none.json"
         none_b.write_text("[]", encoding="utf-8")
@@ -1774,6 +1829,13 @@ def main():
               "report: 1 line(s) sent to the entry" in out and rep["done"].get("L0001") == "pushed", out + err)
         rc, out, err = run([AL, "--tick", "--now", "2026-11-23T09:10"], env=envr2)
         check("report: nothing is sent twice", "report:" not in out, out + err)
+        moved = datetime.datetime(2026, 11, 23, 9, 12).timestamp()  # the topic did other work: its transcript moved
+        os.utime(trs, (moved, moved))
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T09:40"], env=envr2)
+        check("report: a stopped item is not told again because the topic's transcript moved (kiki 11-26, 4 items twice in 1 h)",
+              "report:" not in out, out + err)
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-24T09:41"], env=envr2)
+        check("report: a still-stopped item is told again after a day", "report: 1 line(s) sent to the entry" in out, out + err)
         (hr / "inbox" / "study.md").write_text("- [ ] L0003 one more\n", encoding="utf-8")
         (hr / "ledger.md").write_text("# Ledger\n\n- L0003 | dispatched:study | 2026-11-23T09:00:00 | one more | ev: \n", encoding="utf-8")
         rc, out, err = run([AL, "--tick", "--now", "2026-11-23T10:30"], env=envr2)
