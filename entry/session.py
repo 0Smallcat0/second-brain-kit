@@ -731,13 +731,20 @@ def push(name, text):
 def deliver(name, text, lid=None, scheduled=False, now=None):
     """Inbox (+ tracker) first, then push into the running session or open it. Returns a short status."""
     now = now or datetime.datetime.now().replace(second=0, microsecond=0)
+    ref = None
+    if lid is None and name != "entry":
+        # "new work in your inbox: L0003" without --ledger used to make a second tracker item for L0003
+        # (49 of 172 items on the first day); point it at the item it names instead.
+        m = re.match(r"\s*new work(?: in your inbox)?\s*[:(]?\s*(L\d{4,})\b", text, re.I)
+        if m and any(i[0] == m.group(1).upper() for i in send.ledger.load()[1]):
+            lid = ref = m.group(1).upper()
     if name == "entry":
         added = True
     elif lid == "ALARM":
         added = send.deliver(name, text, "ALARM")
     else:
         lid, added = send.dispatch(name, text, lid)
-    if not added:
+    if not added and not ref:
         return "already in the inbox"
     c = cfg()
     if c.get("routing") != "live" and not dry():

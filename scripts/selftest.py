@@ -1550,6 +1550,13 @@ def main():
         check("deliver --ledger ALARM: a note reaches the inbox and makes no tracker item",
               "library closes" in (hw / "inbox" / "study.md").read_text(encoding="utf-8") and "outline essay" in after and "library closes" not in after
               and before == after, out + err + after[-400:])
+        rc, out, err = run([KIT / "entry" / "send.py", "study", "write the intro; done when 300 words"], env=envw)
+        lid_i = out.split()[0]
+        n_before = led.read_text(encoding="utf-8").count("\n- L")
+        rc, out, err = run([S, "deliver", "study", "new work in your inbox: " + lid_i], env=envw)
+        n_after = led.read_text(encoding="utf-8").count("\n- L")
+        check("deliver 'new work in your inbox: L0003' without --ledger points at that item: no second tracker item, still delivered",
+              lid_i.startswith("L") and n_before == n_after and "already in the inbox" not in out, out + err)
         # hand-over of long background conversations (handover.py), dry run
         HO = KIT / "entry" / "handover.py"
 
