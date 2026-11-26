@@ -959,6 +959,19 @@ def v8_tests(tmp, cfg):
     lc = importlib.import_module("level_check")
     check("v8 item 20: the default-name copies in gen_jdex and level_check equal _common.NAMES_ZH",
           all(cm.NAMES_ZH[k] == vv for k, vv in gj.NAMES_ZH.items()) and all(cm.NAMES_ZH[k] == vv for k, vv in lc.NAMES_ZH.items()), "")
+    # ---- windows left open by this session (Stop hook windows_left.pick) ----
+    wl = importlib.import_module("windows_left")
+    fake = [{"hwnd": 1, "pid": 10, "title": "Untitled - Notepad", "cls": "Notepad", "exe": "notepad.exe", "sid": "S1"},
+            {"hwnd": 2, "pid": 11, "title": "Report.pdf", "cls": "AcroRd", "exe": "acrord32.exe", "sid": "S1"},
+            {"hwnd": 3, "pid": 12, "title": "Google - Chrome", "cls": "Chrome_WidgetWin_1", "exe": "chrome.exe", "sid": "S1"},
+            {"hwnd": 4, "pid": 13, "title": "build", "cls": "ConsoleWindowClass", "exe": "cmd.exe", "sid": "S1"},
+            {"hwnd": 5, "pid": 14, "title": "Notes", "cls": "Notepad", "exe": "notepad.exe", "sid": "S2"},
+            {"hwnd": 6, "pid": 15, "title": "Mine", "cls": "Notepad", "exe": "notepad.exe", "sid": ""}]
+    c1, k1 = wl.pick(fake, "S1", keep=["report"])
+    c0, k0 = wl.pick(fake, "", keep=[])
+    check("windows_left: closes only this session's windows; browsers, kept titles, other sessions' and the user's own are left; consoles only listed",
+          [w["pid"] for w in c1] == [10] and [w["pid"] for w in k1] == [13] and c0 == [] and k0 == [],
+          ([w["pid"] for w in c1], [w["pid"] for w in k1]))
     ve = base / "vault-en"
     en_names = nj["en"]
     (ve / en_names["sys_dir"] / en_names["ai_dir"]).mkdir(parents=True)
