@@ -1527,6 +1527,13 @@ def main():
         rc, out, err = run([S, "deliver", "study", "outline essay"], env=envw)
         check("routing inbox (fallback): the line waits in the inbox and says which session to open",
               "inbox only (open study" in out and "outline essay" in (hw / "inbox" / "study.md").read_text(encoding="utf-8"), out + err)
+        led = hw / "ledger.md"
+        before = led.read_text(encoding="utf-8") if led.exists() else ""
+        rc, out, err = run([S, "deliver", "study", "fact: the library closes at 18:00 this week", "--ledger", "ALARM"], env=envw)
+        after = led.read_text(encoding="utf-8") if led.exists() else ""
+        check("deliver --ledger ALARM: a note reaches the inbox and makes no tracker item",
+              "library closes" in (hw / "inbox" / "study.md").read_text(encoding="utf-8") and "outline essay" in after and "library closes" not in after
+              and before == after, out + err + after[-400:])
         # hand-over of long background conversations (handover.py), dry run
         HO = KIT / "entry" / "handover.py"
 

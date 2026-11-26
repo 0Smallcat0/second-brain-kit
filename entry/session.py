@@ -22,7 +22,9 @@
     session.py push NAME "text"             put a short message into the running session NAME
     session.py deliver NAME "text" [--ledger L0003] [--scheduled]
                                             inbox line + tracker first; then push if NAME runs, else continue its
-                                            stopped conversation, else open a new one
+                                            stopped conversation, else open a new one;
+                                            --ledger ALARM: a fact or note that is not work (inbox
+                                            line only, no tracker item to close)
     session.py deliver NAME --file PATH     the same, the text read from a UTF-8 file (for scripts: quotes and
                                             line breaks do not survive every command line)
     session.py stop NAME                    stop NAME; its conversation is kept, its state is its task.md
