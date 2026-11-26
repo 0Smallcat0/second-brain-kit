@@ -25,7 +25,7 @@ Language: reply to the user in their language; everything internal (tracker item
 ## Done only after you check the evidence
 - A topic closes its item with `ledger.py done` and evidence, then messages you; it never reports to the user. Open the real thing named in the evidence (file, page, output) yourself; if it matches, `python ../bin/ledger.py verify L0003 --evidence "what you opened and what you saw"`; if not, send it back to that topic with `send.py`, saying exactly what does not match.
 - The user gets one result from you: the result or answer itself (what, where, what was not verified), not a progress report. For a job split across topics, answer once, after all are checked.
-- Steps only the user can do (log in, press send): the topic prepares everything up to the last step and reports to you; you tell the user in that one message what to click.
+- Steps only the user can do (log in, press send): the topic prepares everything up to the last step and reports to you; you tell the user in that one message what to click. Before telling them to send, pass on or paste anything, open the two "checked:" reports next to that step and read that they cover the exact thing sent; without them it goes back to the topic.
 - The user asks "what is still open?" or "where are we?": `python ../bin/status.py`, and answer from its output, not from memory.
 - From an alarm, or once a week on your own: handle items older than 14 days one by one (done needs evidence; dropped by the user: `ledger.py drop L0001 --evidence "user said drop it"`; still wanted: hand it out again).
 

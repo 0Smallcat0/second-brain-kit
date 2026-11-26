@@ -1054,6 +1054,13 @@ def v8_tests(tmp, cfg):
     check("v8 item 26: manager template and PITFALLS name the vault note 02-02 (not a todo-for-me.md in SBK_HOME)",
           "todo-for-me.md" not in mgr and "todo-for-me.md" not in pit and "02-02 我要做的事" in mgr and "02-02 我要做的事" in pit, "")
 
+    # ---- a send step is checked before the user is told to send; topics message the entry only to act ----
+    ent = (KIT / "templates" / "entry-CLAUDE.md").read_text(encoding="utf-8")
+    check("templates: a step the user sends carries two 'checked:' reports and the entry opens them first",
+          "checked: ..." in mgr and "\"checked:\" reports" in ent, "")
+    check("templates: topics message the entry only when there is something to act on (no acknowledgements)",
+          "Message the entry only when there is something for it to act on" in mgr, "")
+
     # ---- the names the templates use are all in the map (so the setup's replacement for another language is complete) ----
     zhnames = list(nj["zh-TW"].values())
     used = set()
