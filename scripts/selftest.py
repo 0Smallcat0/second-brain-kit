@@ -1750,6 +1750,17 @@ def main():
         rc, out, err = run([AL, "--tick", "--now", "2026-11-23T10:30"], env=envr2)
         check("report: an item still waiting in the topic's inbox is not called stalled (the tick starts the topic instead)",
               "report:" not in out, out + err)
+        (hr / "inbox" / "study.md").write_text("- [x] L0004 check the result page when it opens\n", encoding="utf-8")
+        (hr / "ledger.md").write_text("# Ledger\n\n- L0004 | dispatched:study | 2026-11-23T09:00:00 | check the result page | ev: \n", encoding="utf-8")
+        (hr / "alarms.md").write_text("| id | when | to | text |\n|---|---|---|---|\n"
+                                      "| A01 | once 2026-11-30 09:00 | study | L0004: the result page opens today |\n", encoding="utf-8")
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T11:00"], env=envr2)
+        check("report: an item a coming alarm row for that topic names (L0004) waits for its date, not reported as stopped",
+              "report:" not in out, out + err)
+        (hr / "alarms.md").write_text("| id | when | to | text |\n|---|---|---|---|\n"
+                                      "| A01 | once 2026-11-30 09:00 | work | L0004: another topic's row |\n", encoding="utf-8")
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T11:05"], env=envr2)
+        check("report: a row for another topic does not hide it", "report: 1 line(s) sent to the entry" in out, out + err)
         # worker rows: gathering is done by a one-off worker, not by the topic's long conversation
         hw = tmp / "home-worker"
         for d in ("entry", "managers/study", "inbox", "state"):

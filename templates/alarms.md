@@ -17,6 +17,7 @@ Computer off or asleep: nothing fires then. At the next tick a missed row fires 
 - `once 2030-01-31 18:00`
 
 Add a row with `python ../../bin/alarm.py --add "<when>" <to> "<text>"`: it takes the next free id under a lock and prints it (two sessions writing rows by hand at the same minute took the same id).
+A row that wakes a topic for a tracker item names the item (L0003): until it fires, the tick does not report that item to the entry as stopped.
 
 Keep this short. Every row must lead to an action somebody takes; delete rows nobody acts on.
 No polling alarms ("check every 10 minutes"): ask for a one-time or daily check instead.

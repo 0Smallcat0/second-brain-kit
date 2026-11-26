@@ -35,7 +35,9 @@ Report without being asked (live routing, the entry running): each tick also loo
 (a) An item a topic closed ("done") that the entry has not checked one tick later is sent to the entry.
 (b) An item handed to a topic that took it from its inbox and then stopped working for config
 "report_idle_min" minutes (default 10) without closing it is sent to the entry, once per idle period.
-Both are found by reading files and the session list; no model is used to find them. The entry then
+(b) is skipped while an alarm row still to come, addressed to that topic, names the item (L0003): the
+topic is waiting for a date, not stopped. Both are found by reading files and the session list; no model
+is used to find them. The entry then
 opens the evidence or the topic's task.md and tells the user what they need to know.
 
 Computer off or asleep: nothing runs then. At the next tick a recurring row that was missed fires
@@ -263,8 +265,15 @@ def report(now):
     idle = float(c.get("report_idle_min", 10)) * 60
     if handed:
         import handover
+    waiting = set()  # an item a row still to come will wake its topic for: it waits for a date, not stopped
+    for row in read_rows() if handed else []:
+        res = due_time(row["when"], now)
+        if res and (res[1] != "once" or res[0] > now):
+            waiting.update((row["to"], m) for m in re.findall(r"\bL\d{3,}\b", row["text"]))
     for lid, status, _ts, text, _ev in handed:
         name = status.split(":", 1)[1].strip()
+        if (name, lid) in waiting:
+            continue
         if session.unticked(name):
             continue                # not taken from the inbox yet: drain() starts the session
         alive = [r for r in rows if r["name"] == name and r["alive"]]
