@@ -1699,6 +1699,20 @@ def main():
               rc == 0 and gate_dir and (Path(gate_dir) / "sitecustomize.py").exists()
               and ran_t == "kept_check.py ran\nother ran\nold_check.py ran\n"
               and skipped.exists() and skipped.read_text(encoding="utf-8").strip() == "old_check.py", out + err + ran_t)
+        # a --bg session runs under the background service and does not get the starting command's
+        # environment: the gate must also be in the --settings "env" (with and without session_hooks)
+        pset = tmp / "pset.py"
+        pset.write_text("import json, sys\nsys.path.insert(0, %r)\nimport session\n"
+                        "a = session.settings_arg('work')\n"
+                        "d = json.loads(open(a, encoding='utf-8').read()) if a.endswith('.json') else json.loads(a)\n"
+                        "print(d.get('env', {}).get('PYTHONPATH', ''))\nprint(d.get('crossSessionInbound'))\n" % str(KIT / "entry"), encoding="utf-8")
+        rc, out, err = run([pset], env=dict(envm, PYTHONPATH=""))
+        (hb / "config.json").write_text(json.dumps({"routing": "live", "session_hooks": True,
+                                                    "skip_hooks": {"under": [str(legacy)], "keep": ["kept_check.py"]}}), encoding="utf-8")
+        rc2, out2, err2 = run([pset], env=dict(envm, PYTHONPATH=""))
+        check("skip_hooks: the gate folder is in the --settings env, with and without session_hooks",
+              rc == 0 and rc2 == 0 and out.split() == [gate_dir, "accept"] and out2.split() == [gate_dir, "accept"],
+              out + err + out2 + err2)
         (hb / "config.json").write_text(json.dumps({"routing": "live", "skip_hooks": {"under": [str(legacy)], "keep": ["kept_check.py"],
                                                                                    "keep_for": {"topic": ["old_check.py"]}}}), encoding="utf-8")
         penv2 = tmp / "penv2.py"

@@ -142,7 +142,7 @@ def permission_mode(name):
     return pick if pick in PERMISSION_MODES else "dontAsk"
 
 
-def settings_arg():
+def settings_arg(name=None):
     """The --settings value of a kit session. Default: only "accept messages from the user's other
     sessions". With config.json "session_hooks" (true = the kit's own hook set,
     templates/settings.hooks.example.json, which setup copies next to the hook files in <SBK_HOME>/hooks;
@@ -152,8 +152,9 @@ def settings_arg():
     every conversation, next to the ones already running. "__KIT__" in the file becomes the kit's hooks
     folder. The merged file is written to <SBK_HOME>/state/session-settings.json at each start."""
     which = cfg().get("session_hooks")
+    gd = gate_dir(name)
     if not which:
-        return INBOUND
+        return json.dumps({"crossSessionInbound": "accept", "env": {"PYTHONPATH": str(gd)}}) if gd else INBOUND
     up = Path(__file__).resolve().parent.parent  # the kit (entry/ next to hooks/) or SBK_HOME (bin/ next to hooks/)
     name = "settings.hooks.example.json"
     src = Path(str(which))
@@ -163,7 +164,13 @@ def settings_arg():
         data = json.loads(src.read_text(encoding="utf-8").replace("__KIT__", (up / "hooks").as_posix()))
         data.pop("_comment", None)
         data["crossSessionInbound"] = "accept"
-        out = send.home() / "state" / "session-settings.json"
+        # skip_hooks through the settings: a session started with --bg runs under the background service,
+        # which does not take the environment of the command that asked for it (seen 11-26: PYTHONPATH empty
+        # in every kit session, so the older hooks ran there too); a settings "env" reaches its hooks
+        if gd:
+            data.setdefault("env", {})["PYTHONPATH"] = str(gd)
+        out = send.home() / "state" / ("session-settings.json" if not gd or gd.name == "gate"
+                                       else "session-settings-%s.json" % gd.name)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
         return str(out)
@@ -248,7 +255,7 @@ def worker(name, row_id, text, now=None):
         % (row_id, body, name, folder(name) / "CLAUDE.md", folder(name) / "task.md", row_id, stamp,
            py, here / "session.py", name), encoding="utf-8")
     args = ["-p", "--name", "%s-%s" % (name, row_id), "--permission-mode", permission_mode(name),
-            "--settings", settings_arg(), "--allowedTools", tools_for(name),
+            "--settings", settings_arg(name), "--allowedTools", tools_for(name),
             "--output-format", "stream-json", "--verbose", "--add-dir", str(folder(name))]
     for key, default in (("model", "sonnet"), ("effort", "medium")):
         val = w.get(key, default)
@@ -336,11 +343,20 @@ def gate(env, name=None):
     only (a limit that should hold the topic sessions but not the entry the user talks to). Works for
     hooks started as `python <script>` (not with -I, -E or -S; not for hooks that are not Python). If the
     user's Python already has a sitecustomize of its own, that one is not loaded in these sessions."""
+    d = gate_dir(name)
+    if d:
+        env["PYTHONPATH"] = os.pathsep.join([str(d)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    return env
+
+
+def gate_dir(name=None):
+    """The folder with the sitecustomize.py of gate() for session NAME (written here), or None when
+    skip_hooks is not set up."""
     g = cfg().get("skip_hooks")
     under = [str(Path(u).resolve()).replace("\\", "/").lower().rstrip("/") + "/"
              for u in (g.get("under") or [])] if isinstance(g, dict) else []
     if not under:
-        return env
+        return None
     keep = [str(k).lower() for k in (g.get("keep") or [])]
     d = send.home() / "state" / "gate"
     extra = g.get("keep_for") if isinstance(g.get("keep_for"), dict) else {}
@@ -354,10 +370,10 @@ def gate(env, name=None):
         f = d / "sitecustomize.py"
         if not f.exists() or f.read_text(encoding="utf-8") != text:
             f.write_text(text, encoding="utf-8")
-        env["PYTHONPATH"] = os.pathsep.join([str(d)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+        return d
     except Exception as e:
         print("skip_hooks: not set up (%r); the older hooks will run in this session" % (e,))
-    return env
+        return None
 
 
 def child_env(name=None):
@@ -659,7 +675,7 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
         print("inbox: no claude command; %s waits until the user opens it" % name)
         return 4
     old = None if fresh else resumable(name, allrows)
-    common = ["--permission-mode", permission_mode(name), "--settings", settings_arg(),
+    common = ["--permission-mode", permission_mode(name), "--settings", settings_arg(name),
               "--allowedTools", tools_for(name)]
     common += model_args(name)
     if c.get("vault"):
