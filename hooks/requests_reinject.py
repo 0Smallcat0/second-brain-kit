@@ -83,8 +83,14 @@ def scope_of(cwd):
 
 
 def scope_of_dir(cwd):
+    """'main' only for a folder inside the notes folder: a vault named in config.json is found from any
+    folder, so without this check a one-off worker in <SBK_HOME>/workers was filed as 'main' and the
+    next worker was told to carry on from it (11-27)."""
     try:
         here = Path(cwd).resolve()
+    except Exception:
+        return None, None
+    try:
         entry = (home() / "entry").resolve()
         if here == entry or entry in here.parents:
             return "entry", entry / "task.md"
@@ -94,8 +100,14 @@ def scope_of_dir(cwd):
             return "topic:" + name, managers / name / "task.md"
     except Exception:
         pass
-    if find_vault(cwd):
-        return "main", home() / "task.md"
+    v = find_vault(cwd)
+    if v:
+        try:
+            vr = Path(v).resolve()
+            if here == vr or vr in here.parents:
+                return "main", home() / "task.md"
+        except Exception:
+            pass
     return None, None
 
 
@@ -160,8 +172,11 @@ def handover_notice(data, sid):
         state.write_text(json.dumps(seen), encoding="utf-8")
     except Exception:
         pass
-    saved = save(sid, collect(path))
     scope, task = scope_of(data.get("cwd") or os.getcwd())
+    if not scope and in_background():
+        log("requests_reinject", "no hand-over for a background session outside the kit's folders (%d tokens)" % n)
+        return
+    saved = save(sid, collect(path))
     if scope and scope != "main" and in_background() and config().get("routing") == "live":
         name = "entry" if scope == "entry" else scope.split(":", 1)[1]
         flag = home() / "state" / "handover_due.json"

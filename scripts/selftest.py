@@ -1677,6 +1677,21 @@ def main():
               "work" in fl and "main" not in fl and out.strip()
               and str((hb / "managers" / "work" / "task.md").resolve()) in json.loads(out)["hookSpecificOutput"]["additionalContext"],
               out + str(fl))
+        # 11-27: a one-off worker outside the kit's folders is not filed as 'main' (vault named in config)
+        vw = tmp / "vault-w"
+        vw.mkdir(exist_ok=True)
+        hj = hb / "state" / "handover.json"
+        before = hj.read_text(encoding="utf-8") if hj.exists() else ""
+        rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="w8", cwd=str(hb / "workers")),
+                         dict(envb, SBK_VAULT=str(vw), CLAUDE_PROJECT_DIR=str(hb / "workers")))
+        after = hj.read_text(encoding="utf-8") if hj.exists() else ""
+        check("hand-over: a background worker outside the vault and the kit's folders gets no hand-over and is not filed as 'main'",
+              not out.strip() and '"main"' not in after and before == after, out + after)
+        rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="w6", cwd=str(vw)),
+                         dict(envb, SBK_VAULT=str(vw), SBK_BACKGROUND="0", CLAUDE_PROJECT_DIR=str(vw)))
+        after = json.loads(hj.read_text(encoding="utf-8")) if hj.exists() else {}
+        check("hand-over: a window conversation inside the vault still hands over as 'main'",
+              after.get("main", {}).get("session") == "w6" and "start a new conversation" in out, out + str(after))
         # L0854 F: a session that is always busy is asked again, then replaced once its hand-over is written
         cc = tmp / "cc-home"
         (cc / "projects" / "p").mkdir(parents=True)
