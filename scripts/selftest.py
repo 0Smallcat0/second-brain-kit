@@ -903,6 +903,8 @@ def v8_tests(tmp, cfg):
     rc, out, err = run([E / "session.py", "push", "study", "hi"], env=envs)
     check("v8 item 17: the courier run has all hooks off for that run (--settings disableAllHooks, documented)",
           "disableAllHooks" in out, out + err)
+    check("courier: the run loads only its three tools (no MCP servers, no skills): --strict-mcp-config, --tools",
+          "--strict-mcp-config" in out and "--disable-slash-commands" in out and "ToolSearch,SendMessage,ListAgents" in out, out + err)
     put_cfg()
 
     # ---- item 18: preferences merge, retire, trend, budget ----

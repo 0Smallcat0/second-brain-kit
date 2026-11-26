@@ -86,6 +86,11 @@ TOOLS_BY_ROLE = {"entry": TOOLS,
 # the courier (claude -p) only carries a message; hooks off for that run (hooks page: "turn hooks off
 # for that run with --settings '{"disableAllHooks": true}'")
 COURIER_SETTINGS = "{\"disableAllHooks\":true}"
+# The courier needs three tools only. Without these flags each run loaded every MCP server, the skill list
+# and all built-in tools: 44k tokens at start; with them 15k, and it still delivers (measured 11-27, ~40 runs
+# in 3 hours). CLAUDE.md is still read (--bare would skip it but refuses the account login).
+COURIER_TRIM = ["--strict-mcp-config", "--disable-slash-commands", "--tools", "ToolSearch,SendMessage,ListAgents",
+                "--exclude-dynamic-system-prompt-sections"]
 # dontAsk: a tool call outside TOOLS is refused instead of asked, so a background session never
 # waits at a permission prompt nobody can see (seen in a clean test on Windows with acceptEdits).
 INBOUND = '{"crossSessionInbound":"accept"}'
@@ -720,7 +725,8 @@ def push(name, text):
     st.mkdir(parents=True, exist_ok=True)
     rc, out = run_claude(["-p", "--model", "haiku", "--output-format", "stream-json", "--verbose",
                           "--settings", COURIER_SETTINGS,
-                          "--allowedTools", "ToolSearch,ListAgents,SendMessage", "--", prompt], cwd=st, timeout=300)
+                          "--allowedTools", "ToolSearch,ListAgents,SendMessage"] + COURIER_TRIM + ["--", prompt],
+                         cwd=st, timeout=300)
     if dry():
         return True
     ok = bool(re.search(r'\\?"success\\?":\s*true', out)) and "Not sent" not in out
