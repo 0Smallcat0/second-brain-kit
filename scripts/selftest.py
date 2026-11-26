@@ -671,6 +671,9 @@ def v8_tests(tmp, cfg):
     rc, out, err = run([H / "learn_notice.py"], ev, env)
     check("v8 item 3: learn_notice prints the command with python_cmd from config.json, not a hard-coded python",
           "python3-sbk" in out and "learn.py" in out and " python " not in out.replace("python3-sbk", ""), out + err)
+    tt = (KIT / "templates" / "task.md").read_text(encoding="utf-8")
+    check("task template: no example '- [ ]' line (a new topic's status would count it as an open item; family 11-26)",
+          not any(l.strip().startswith("- [ ]") for l in tt.splitlines()))
     check("v8 item 3: the templates use no python the setup cannot rewrite (only `python <path>` commands) and config has python_cmd",
           "python_cmd" in (KIT / "templates" / "config.json").read_text(encoding="utf-8")
           and all(re.fullmatch(r"(~|\.\./|scripts/|\.\./\.\./|SBK_HOME/|KIT/).*", m)

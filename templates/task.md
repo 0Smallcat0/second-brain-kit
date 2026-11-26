@@ -9,8 +9,7 @@ For the AI only, written in English; the user's words are copied verbatim in the
 - Next step.
 
 ## Requests (each one stays until it is checked against the real result)
-- [ ] 1. First request, copied from the user's words
-- [ ] 2. Second request
+- (none yet: write each one as `- [ ] <the request, copied from the user's words>`; an example line here would be counted as an open item)
 
 ## Done when
 - A check anyone can repeat: which file/page/output shows it is finished.
