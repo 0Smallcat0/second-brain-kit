@@ -338,6 +338,9 @@ def tick(now):
     kept = keep_entry(now)
     if kept:
         print(kept)
+    if session.cfg().get("routing") == "live" or session.dry():
+        for line in session.dedupe():
+            print("DUPLICATE: " + line)
     drain(now)
     told = report(now)
     if told:

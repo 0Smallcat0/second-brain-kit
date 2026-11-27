@@ -508,6 +508,40 @@ def find(name, rows=None):
     return next((r for r in (rows if rows is not None else running()) if r["name"] == name), None)
 
 
+def _last_active(r):
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    try:
+        return max([f.stat().st_mtime for f in base.glob("*/%s.jsonl" % r["sessionId"])] or [0])
+    except Exception:
+        return 0
+
+
+def dedupe(rows=None):
+    """One live conversation per topic. find() sees only the first live row of a name, so a second one
+    (kiki 11-27: a fresh open at 10:42 after the crash while the old conversation came back) ran unseen:
+    it counted against the cap and every push failed (two sessions under one name). Stop the extra idle
+    ones, keeping a busy one, else the one whose transcript moved last; two busy ones are reported, not stopped."""
+    rows = rows if rows is not None else running()
+    by = {}
+    for r in rows:
+        if r["alive"]:
+            by.setdefault(r["name"], []).append(r)
+    said = []
+    for name, rs in sorted(by.items()):
+        if len(rs) < 2:
+            continue
+        rs = sorted(rs, key=lambda r: (r["status"] != "idle", _last_active(r), r["startedAt"]), reverse=True)
+        keep, extra = rs[0], rs[1:]
+        busy = [r for r in extra if r["status"] != "idle"]
+        for r in extra:
+            if r["status"] == "idle":
+                stop(name, [r])
+        _STOPPED.discard(name)  # the topic is still running (the kept one)
+        said.append("%s had %d live conversations: kept %s%s" % (name, len(rs), keep["id"],
+                    "; also busy, left running: " + ", ".join(r["id"] for r in busy) if busy else ""))
+    return said
+
+
 def unticked(name):
     try:
         text = (send.home() / "inbox" / (name + ".md")).read_text(encoding="utf-8")

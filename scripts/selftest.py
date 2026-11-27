@@ -1380,6 +1380,15 @@ def main():
         rc, out, err = run([S, "open", "work"], env=envl)
         check("session cap: over the cap with too few idle -> the idle one is still stopped, the new one waits (exit 3)",
               rc == 3 and "claude stop id2" in out and "claude --bg" not in out and "CAP: 2 of 2" in out, out + err)
+        # two live conversations of one topic: the idle extra is stopped (by its own id), the busy one kept
+        ag(("study", "busy"), ("study", "idle"))
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.dedupe())" % str(KIT / "entry")], env=envl)
+        check("session duplicates: a second live conversation of one topic is stopped by its id when idle; the busy one stays",
+              "claude stop id1" in out and "claude stop id0" not in out and "kept id0" in out, out + err)
+        ag(("study", "busy"), ("study", "busy"))
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.dedupe())" % str(KIT / "entry")], env=envl)
+        check("session duplicates: two busy conversations of one topic are reported, neither is stopped",
+              "claude stop" not in out and "also busy, left running: id0" in out, out + err)
         # one tick, several sessions waiting: `claude agents` lags behind (lists a just-stopped session, not a
         # just-started one), so the tick counts what it started and stopped itself and never goes over the cap
         (hw / "inbox" / "study.md").write_text("- [x] L0009 | x | done\n", encoding="utf-8")
