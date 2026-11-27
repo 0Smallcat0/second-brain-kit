@@ -43,6 +43,51 @@ def hooks_line(home, now=None):
                                           "  - more than 7 days ago: are the hooks still on?" if age.days >= 7 else "")
 
 
+def _hook_scripts(settings):
+    """The .py files named by the hook commands (command and args) of one settings dict."""
+    out = []
+    for ms in (settings.get("hooks") or {}).values() if isinstance(settings, dict) else []:
+        for m in ms if isinstance(ms, list) else []:
+            for h in (m.get("hooks") or []) if isinstance(m, dict) else []:
+                parts = [str(h.get("command") or "")] + [str(a) for a in (h.get("args") or [])]
+                for part in parts:
+                    out += re.findall(r"[^\s\"']+\.py\b", part)
+    return out
+
+
+def skip_line(home):
+    """skip_hooks ends the user's older hooks in the sessions the kit starts. One that has no hook of the
+    same name among the kit's session hooks and is not in "keep" protects nothing there any more: list it,
+    so the user decides per hook (keep it on, or say why it may stay off). None when skip_hooks is not set."""
+    try:
+        cfg = json.loads((home / "config.json").read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    g = cfg.get("skip_hooks")
+    if not isinstance(g, dict) or not g.get("under"):
+        return None
+    norm = lambda x: os.path.expanduser(str(x)).replace("\\", "/").lower().rstrip("/")
+    under = [norm(u) + "/" for u in g["under"]]
+    keep = {str(k).lower() for k in (g.get("keep") or [])}
+    try:
+        user = json.loads((Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json")
+                          .read_text(encoding="utf-8"))
+    except Exception:
+        user = {}
+    skipped = {Path(norm(s)).name for s in _hook_scripts(user) if any(norm(s).startswith(u) for u in under)}
+    which = cfg.get("session_hooks")
+    src = home / "hooks" / "settings.hooks.example.json" if which is True else Path(str(which)) if which else None
+    try:
+        kit = json.loads(src.read_text(encoding="utf-8")) if src else {}
+    except Exception:
+        kit = {}
+    counterpart = {Path(norm(s)).name for s in _hook_scripts(kit)}
+    bare = sorted(skipped - keep - counterpart)
+    return "skip_hooks: %d older hook(s) on in kit sessions (keep), %d off; off with no kit hook of the same name: %s" % (
+        len(skipped & keep), len(skipped - keep),
+        ", ".join(bare) + "  - each is a check the kit's sessions no longer make: put it in keep or say why not" if bare else "none")
+
+
 def hand_lines(home):
     """A hand-over written by a long conversation that no new conversation has picked up yet."""
     try:
@@ -60,6 +105,9 @@ def main():
     home = send.home()
     print("== Hooks ==")
     print("  " + hooks_line(home))
+    sk = skip_line(home)
+    if sk:
+        print("  " + sk)
     waiting = hand_lines(home)
     if waiting:
         print("\n== Hand-over ==")

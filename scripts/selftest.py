@@ -1286,7 +1286,7 @@ def main():
         (hw / "config.json").write_text(json.dumps(tcfg), encoding="utf-8")
         agents = tmp / "agents.json"
         agents.write_text("[]", encoding="utf-8")
-        cdir = tmp / "cfgdir"
+        cdir = tmp / "skip-cfgdir"
         (cdir / "projects" / "p").mkdir(parents=True)
         envw = {"SBK_HOME": str(hw), "SBK_VAULT": "", "ANTHROPIC_API_KEY": "", "SBK_AGENTS_JSON": str(agents),
                 "CLAUDE_CONFIG_DIR": str(cdir)}
@@ -1908,6 +1908,22 @@ def main():
         check("skip_hooks: keep_for keeps an older hook on for one role only (a topic runs it, the entry does not)",
               rc == 0 and len(gates) == 2 and gates[0] != gates[1] and Path(gates[0]).name == "topic"
               and ran2.exists() and ran2.read_text(encoding="utf-8") == "old_check.py ran\n", out + err)
+        # status names an older hook that is off in kit sessions with no kit hook of the same name
+        cdir = tmp / "skip-cfgdir"
+        cdir.mkdir(exist_ok=True)
+        (cdir / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "python", "args": [str(legacy / "old_check.py")]},
+            {"type": "command", "command": "python " + str(legacy / "kept_check.py")},
+            {"type": "command", "command": "python", "args": [str(legacy / "twin_check.py")]}]}]}}), encoding="utf-8")
+        ksrc = tmp / "kit-session.json"
+        ksrc.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python __KIT__/twin_check.py"}]}]}}), encoding="utf-8")
+        (hb / "config.json").write_text(json.dumps({"routing": "live", "session_hooks": str(ksrc),
+                                                    "skip_hooks": {"under": [str(legacy)], "keep": ["kept_check.py"]}}), encoding="utf-8")
+        rc, out, err = run([KIT / "entry" / "status.py"], env=dict(envm, CLAUDE_CONFIG_DIR=str(cdir)))
+        sline = next((l for l in out.splitlines() if "skip_hooks:" in l), "")
+        check("status: lists an older hook that is off in kit sessions with no kit hook of that name (not a kept one, not one the kit has)",
+              rc == 0 and "1 older hook(s) on" in sline and "2 off" in sline and "old_check.py" in sline
+              and "twin_check.py" not in sline and "kept_check.py" not in sline, out + err)
         (hb / "config.json").write_text(json.dumps({"routing": "live", "session_hooks": True}), encoding="utf-8")
         rc, out, err = run([penv], env=dict(envm, PYTHONPATH=""))
         check("skip_hooks: nothing is put on PYTHONPATH when it is not configured", rc == 0 and out.strip() == "", out + err)
