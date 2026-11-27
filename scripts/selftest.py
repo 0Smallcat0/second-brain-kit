@@ -1920,6 +1920,12 @@ def main():
         rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
         check("session models: the role row applies to other topics; a value that is not a plain word is dropped",
               "--model sonnet" in out and "--effort" not in out and "rm -rf" not in out, out + err)
+        cfg_b = json.loads((hb / "config.json").read_text(encoding="utf-8"))
+        (hb / "config.json").write_text(json.dumps(dict(cfg_b, session_models_renew={"topic": {"model": "opus", "effort": "high"}})), encoding="utf-8")
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
+        check("session models: session_models_renew applies when a topic starts a new conversation (owner 11-28: effort changes at renewal)",
+              "--model opus --effort high" in out and "--model sonnet" not in out, out + err)
+        (hb / "config.json").write_text(json.dumps(cfg_b), encoding="utf-8")
         check("session settings: by default only cross-session messages are accepted and the mode is dontAsk",
               "--permission-mode dontAsk" in out and "crossSessionInbound" in out
               and not (hb / "state" / "session-settings.json").exists(), out + err)

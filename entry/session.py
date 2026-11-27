@@ -302,11 +302,33 @@ def worker(name, row_id, text, now=None):
     return "worker started for %s%s (%s)" % (name, " on the second account" if other else "", brief.name)
 
 
-def model_args(name):
+def _renewed_file():
+    return Path(__file__).resolve().parent.parent / "state" / "renewed.json"
+
+
+def model_args(name, new=False):
     """--model / --effort for one session, from config.json "session_models":
     {"<session name>" or "<role>": {"model": "...", "effort": "..."}} (a name wins over its role: entry,
-    topic, maintenance). Nothing set: Claude Code's own default, as before."""
-    table = cfg().get("session_models")
+    topic, maintenance). Nothing set: Claude Code's own default, as before.
+    "session_models_renew" (owner 11-28 00:3x 「Effort調高可以等對話自動換新時順便調」): a table that takes
+    effect only when a topic starts a NEW conversation (renewal or first open; new=True); from then on that
+    topic stays on it (state/renewed.json), while a resumed old conversation keeps "session_models"."""
+    c = cfg()
+    table = c.get("session_models")
+    nxt = c.get("session_models_renew")
+    if isinstance(nxt, dict):
+        try:
+            done = set(json.loads(_renewed_file().read_text(encoding="utf-8")))
+        except Exception:
+            done = set()
+        if new and name not in done and not dry():
+            try:
+                _renewed_file().parent.mkdir(parents=True, exist_ok=True)
+                _renewed_file().write_text(json.dumps(sorted(done | {name})), encoding="utf-8")
+            except Exception:
+                pass
+        if new or name in done:
+            table = nxt
     if not isinstance(table, dict):
         return []
     pick = table.get(name) if isinstance(table.get(name), dict) else table.get(role_of(name))
@@ -811,6 +833,12 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
             print("resumed %s %s (its earlier conversation continues)" % (name, old["id"]))
             return 0
         print("resume failed for %s (%s); starting a new conversation" % (name, out.strip()[-200:]))
+    common = [x for x in common]
+    for k in ("--model", "--effort"):
+        while k in common:
+            i = common.index(k)
+            del common[i:i + 2]
+    common += model_args(name, new=True)
     args = ["--bg", "-n", display(name)] + common + ["--", text if text is not None else intro(name, first)]
     rc, out = run_claude(args, cwd=d, timeout=120, name=name)
     m = re.search(r"backgrounded\W+([0-9a-f]{6,})", out)
