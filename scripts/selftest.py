@@ -1407,13 +1407,25 @@ def main():
         check("session names: the name shown comes from routes.md (resume and push use it; the folder stays the id)",
               "--resume sess-s --bg -n 課｜讀書" in out and "課｜讀書 入口 other" in out2, out + err + out2 + err2)
         # a conversation killed by a crash or reboot shows state failed: it is continued, not replaced by a new one
+        ccr = tmp / "resumecc"; (ccr / "projects" / "p").mkdir(parents=True, exist_ok=True)
+        (ccr / "projects" / "p" / "crashed.jsonl").write_text("x" * 6000, encoding="utf-8")
+        (ccr / "projects" / "p" / "nostart.jsonl").write_text("x" * 100, encoding="utf-8")
+        envr = dict(envl, CLAUDE_CONFIG_DIR=str(ccr))
         rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; "
                             "rows = [dict(name='study', alive=False, sessionId='old', state='stopped', startedAt=1), "
                             "dict(name='study', alive=False, sessionId='crashed', state='failed', startedAt=2), "
                             "dict(name='study', alive=True, sessionId='live', state='busy', startedAt=3)]; "
-                            "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envl)
+                            "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envr)
         check("session resume: a conversation left failed by a crash or reboot is continued (newest not-alive one)",
               out.strip() == "crashed", out + err)
+        # a start that failed before saving a transcript ('source session not found' on resume) is skipped
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; "
+                            "rows = [dict(name='study', alive=False, sessionId='old', state='stopped', startedAt=1), "
+                            "dict(name='study', alive=False, sessionId='nostart', state='failed', startedAt=2), "
+                            "dict(name='study', alive=False, sessionId='never', state='failed', startedAt=3)]; "
+                            "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envr)
+        check("session resume: a failed start with no saved transcript is skipped; the older stopped one is continued",
+              out.strip() == "old", out + err)
         (hw / "routes.md").unlink()
         # start line: <SBK_HOME>/local/start_line.py's first printed line is added to every start message
         (hw / "local").mkdir(exist_ok=True)

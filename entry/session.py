@@ -487,11 +487,20 @@ def running():
     return [r for r in rows_all() if r["alive"]]
 
 
+def _has_transcript(sid):
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    try:
+        return any(f.stat().st_size > 5000 for f in base.glob("*/%s.jsonl" % sid))
+    except Exception:
+        return False
+
+
 def resumable(name, rows=None):
     """The newest stopped conversation of NAME (state done, stopped or failed, not alive), or None."""
     rows = rows if rows is not None else rows_all()
     cands = [r for r in rows if r["name"] == name and not r["alive"] and r["sessionId"]
-             and r["state"] in ("done", "stopped", "failed", "")]  # failed = process killed (crash, reboot): continue it too
+             and r["state"] in ("done", "stopped", "failed", "")  # failed = process killed (crash, reboot): continue it too
+             and (r["state"] != "failed" or _has_transcript(r["sessionId"]))]  # a failed start that never saved one cannot be resumed
     return max(cands, key=lambda r: r["startedAt"]) if cands else None
 
 
