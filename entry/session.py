@@ -680,11 +680,15 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
     if name != "entry" and not replace_ok and len(others) + len(pending) >= cap:
         idle = sorted((r for r in others if r["status"] == "idle" and not unticked(r["name"])
                        and r["name"] not in _OPENED), key=lambda r: r["startedAt"])
-        if not idle:
+        # stop as many idle ones as it takes to get under the cap, not one per start: after the cap was
+        # lowered (6 -> 4, 2026-11-27) one-for-one swaps kept 7-9 running for good on a PC short of RAM
+        need = len(others) + len(pending) - cap + 1
+        for r in idle[:need]:
+            stop(r["name"], rows)
+        if len(idle) < need:
             print("CAP: %d of %d sessions are busy; %s waits in its inbox (the alarm tick retries)"
-                  % (len(others) + len(pending), cap, name))
+                  % (len(others) + len(pending) - len(idle), cap, name))
             return 3
-        stop(idle[0]["name"], rows)
     if not exe() and not dry():
         print("inbox: no claude command; %s waits until the user opens it" % name)
         return 4

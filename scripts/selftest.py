@@ -1370,6 +1370,16 @@ def main():
         rc, out, err = run([S, "open", "work"], env=envl)
         check("session cap: an idle session with nothing waiting is stopped to make room",
               rc == 0 and "claude stop id1" in out and "claude --bg -n work" in out, out + err)
+        # over the cap (it was lowered while more were running): every idle one needed is stopped, not just one
+        (hw / "managers" / "beta").mkdir(parents=True, exist_ok=True)
+        ag(("study", "busy"), ("maintenance", "idle"), ("beta", "idle"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session cap: 3 running with a cap of 2 -> both idle ones are stopped before a new one starts",
+              rc == 0 and "claude stop id1" in out and "claude stop id2" in out and "claude --bg -n work" in out, out + err)
+        ag(("study", "busy"), ("maintenance", "busy"), ("beta", "idle"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session cap: over the cap with too few idle -> the idle one is still stopped, the new one waits (exit 3)",
+              rc == 3 and "claude stop id2" in out and "claude --bg" not in out and "CAP: 2 of 2" in out, out + err)
         # one tick, several sessions waiting: `claude agents` lags behind (lists a just-stopped session, not a
         # just-started one), so the tick counts what it started and stopped itself and never goes over the cap
         (hw / "inbox" / "study.md").write_text("- [x] L0009 | x | done\n", encoding="utf-8")
