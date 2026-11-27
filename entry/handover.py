@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Hand a long conversation over to a fresh one, without losing what was asked.
 
-    handover.py check            every kit session in the background, running or stopped: hand over the ones
-                                 above the threshold that are idle (a stopped one is woken first) (the alarm row "handover" runs this)
+    handover.py check            every kit session in the background, running or stopped: ask the ones above the
+                                 threshold that are idle for their hand-over and flag them (a stopped one is woken
+                                 with it); it returns at once and the tick's `due` replaces each one later (the
+                                 alarm row "handover" runs this)
     handover.py size NAME        how many tokens the running session NAME carries now
     handover.py run NAME         hand NAME over now, whatever its size
     handover.py due              replace the background sessions a hook flagged as too long, once their
@@ -21,7 +23,8 @@ be replaced by a fresh one at any time:
 Results: RENEWED, BUSY (it is working; try later), NO-HANDOVER (task.md did not change in time; the
 old session is kept), NOT-RUNNING.
 Size = the input of the session's last reply (input + cache read + cache creation + output tokens).
-config.json: "handover_tokens" (default 150000), "handover_wait_min" (default 15).
+config.json: "handover_tokens" (default 150000), "handover_wait_min" (default 15, `run` only), "handover_per_tick"
+(default 1: replacements per tick).
 A stopped conversation counts too (the supervisor stops a finished session's process after about an
 hour): it is woken with the hand-over request as its message, then replaced as above.
 Sessions in a window (the Basic main conversation, an entry the user typed into) cannot be replaced
@@ -251,6 +254,10 @@ def replace(name, old):
              "claude --resume %s finds it). Read task.md and %s first (the user's words and the last "
              "replies), then carry on with what task.md lists as open; if nothing is open, stop and wait."
              % (old["id"], old["sessionId"], out.name))
+    # the old one was stopped with `claude stop`, not session.stop(): if this tick had resumed it a moment
+    # ago it is still in _OPENED, and open_session answered "running (started a moment ago)" without starting
+    # anything - grad-tw, entry and course-3ir were left with no conversation at 22:07 on 2026-11-27
+    session._OPENED.discard(name)
     rc = session.open_session(name, first, replace_ok=True, fresh=True)
     new = None
     for _ in range(30):  # claude agents lists a new background session a few seconds after it starts
@@ -259,6 +266,10 @@ def replace(name, old):
             break
         time.sleep(2)
     if rc != 0 or not new:
+        # an unticked inbox line is what makes the tick start a topic again; without it the topic stayed
+        # off until new work arrived (grad-tw, hot, 22:07-22:1x 2026-11-27)
+        if name != "entry":
+            send.deliver(name, "Your renewal did not start a new conversation. " + first, "RENEW")
         return "RENEW-FAILED: %s stopped, the new one did not start (its work waits in task.md and the inbox)" % name
     return "RENEWED: %s %s -> %s, %d user messages kept in %s" % (name, old["id"], new["id"], n, out)
 
@@ -309,6 +320,9 @@ def due(now=None):
     quiet = float(session.cfg().get("handover_quiet_min", 3)) * 60
     max_wait = float(session.cfg().get("handover_max_wait_min", 10)) * 60
     busy_max = float(session.cfg().get("handover_busy_max_min", 30)) * 60
+    # each replace stops one conversation and starts another (up to a few minutes when claude is slow);
+    # the rest wait for the next tick so the tick itself keeps its 2-minute beat (L0928, 11-27)
+    per_tick, done = int(session.cfg().get("handover_per_tick", 1)), 0
     for name, rec in list(flags.items()):
         r = latest(name, rows)
         if not r or (rec.get("session") and r["sessionId"] and rec["session"] != r["sessionId"]):
@@ -345,6 +359,10 @@ def due(now=None):
         if not busy and src and now - src.stat().st_mtime < quiet and now - float(rec.get("ts", 0)) < max_wait:
             out.append("%s: active less than %g minutes ago, waits" % (name, quiet / 60))
             continue
+        if done >= per_tick:
+            out.append("%s: ready, replaced on the next tick (%d per tick)" % (name, per_tick))
+            continue
+        done += 1
         flags.pop(name)
         write_due(flags)
         out.append("RENEWED (dry run): %s" % name if session.dry() else replace(name, r))
@@ -392,8 +410,33 @@ def check_all():
         if n < limit:
             out.append("%s %dk (under %dk)" % (r["name"], n // 1000, limit // 1000))
             continue
-        out.append(run(r["name"]))
+        out.append(ask(r["name"], r))
     return "; ".join(out) if out else "no background sessions"
+
+
+def ask(name, r, now=None):
+    """Ask NAME for its hand-over and flag it; the alarm tick (due) replaces it once task.md is written.
+    The daily check used to call run(), which waits up to handover_wait_min (15) for each long session in
+    turn inside the tick: with contest, grad-tw, kiki, course-3ir, maintenance and career long at 21:30 on
+    2026-11-27, the tick logged nothing from 21:31 to 22:07 (no alarms, no dispatch, no starts)."""
+    now = now or time.time()
+    if r["alive"] and r["status"] == "busy":
+        return "BUSY: %s is working" % name
+    why = worker_wait(transcript(r["sessionId"]))
+    if why:
+        return "BUSY: %s has %s" % (name, why)
+    flags = read_due()
+    if name in flags:
+        return "%s: already asked, the tick replaces it once its hand-over is written" % name
+    if r["alive"]:
+        sent = session.push(name, HAND)
+    else:  # a stopped conversation is continued with the hand-over request as its message (it may get a new id)
+        sent = session.open_session(name, text=HAND) == 0
+    if not sent:
+        return "NO-HANDOVER: could not deliver the hand-over request to %s" % name
+    flags[name] = {"ts": now, "session": (r["sessionId"] or "") if r["alive"] else "", "by": "check"}
+    write_due(flags)
+    return "ASKED: %s (the tick replaces it once its hand-over is written)" % name
 
 
 def main():

@@ -1689,9 +1689,37 @@ def main():
         ag(("study", "idle"), ("work", "idle"))
         jl(cdir / "projects" / "p" / "sess-study.jsonl", [user("plan my week, exams first"), usage(160000)])
         jl(cdir / "projects" / "p" / "sess-work.jsonl", [user("hi"), usage(40000)])
+        hdue = hw / "state" / "handover_due.json"
+        t0 = time.time()
         rc, out, err = run([HO, "check"], env=envl)
-        check("handover: above 150k and idle -> handed over; under it -> left alone",
-              "RENEWED (dry run): study" in out and "work 40k (under 150k)" in out, out + err)
+        check("handover: above 150k and idle -> asked and flagged for the tick, returns at once; under it -> left alone",
+              "ASKED: study" in out and "work 40k (under 150k)" in out and "study" in json.loads(hdue.read_text(encoding="utf-8"))
+              and "work" not in json.loads(hdue.read_text(encoding="utf-8")) and time.time() - t0 < 20, out + err)
+        # L0928: 3+ long sessions at the daily check froze the tick 21:31-22:07 (run() waited 15 min each)
+        ag(("study", "idle"), ("work", "idle"), ("art", "idle"))
+        for n in ("work", "art"):
+            jl(cdir / "projects" / "p" / ("sess-%s.jsonl" % n), [user("hi"), usage(170000)])
+        rc, out, err = run([HO, "check"], env=envl)
+        fl = json.loads(hdue.read_text(encoding="utf-8"))
+        check("handover L0928: the daily check asks every long session and waits for none (already-asked one not asked twice)",
+              "already asked" in out and "ASKED: work" in out and "ASKED: art" in out and set(fl) >= {"study", "work", "art"}, out + err)
+        for n in ("study", "work", "art"):
+            (hw / "managers" / n).mkdir(parents=True, exist_ok=True)
+            tk = hw / "managers" / n / "task.md"
+            tk.write_text("# Now\n", encoding="utf-8")
+            os.utime(tk, (fl[n]["ts"] + 30, fl[n]["ts"] + 30))
+        hcfg = json.loads((hw / "config.json").read_text(encoding="utf-8"))
+        (hw / "config.json").write_text(json.dumps(dict(hcfg, handover_quiet_min=0)), encoding="utf-8")
+        outs, left = [], ["study", "work", "art"]
+        for _ in range(3):  # a replaced conversation leaves the list (a fresh, short one takes its place)
+            rc, out, err = run([HO, "due"], env=envl)
+            outs.append(out + err)
+            left = [n for n in left if "RENEWED (dry run): " + n not in out]
+            ag(*[(n, "idle") for n in left])
+        check("handover L0928: the tick replaces one written hand-over per tick, the others on the next ticks, until none is left",
+              [o.count("RENEWED (dry run)") for o in outs] == [1, 1, 1] and outs[0].count("replaced on the next tick") == 2
+              and not left and not hdue.exists(), " | ".join(outs))
+        (hw / "config.json").write_text(json.dumps(hcfg), encoding="utf-8")
         ag(("study", "busy"))
         rc, out, err = run([HO, "check"], env=envl)
         check("handover: a busy session is not interrupted (BUSY, retried later)", "BUSY: study" in out, out + err)
