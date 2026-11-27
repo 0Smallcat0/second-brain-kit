@@ -974,6 +974,37 @@ def v8_tests(tmp, cfg):
     check("windows_left: closes only this session's windows; browsers, kept titles, other sessions' and the user's own are left; consoles only listed",
           [w["pid"] for w in c1] == [10] and [w["pid"] for w in k1] == [13] and c0 == [] and k0 == [],
           ([w["pid"] for w in c1], [w["pid"] for w in k1]))
+    # ---- reply_lang: a reply to the user in English when the user's language is Chinese (A126 11-27) ----
+    rh = base / "home-lang"
+    (rh / "entry").mkdir(parents=True)
+    (rh / "managers" / "study").mkdir(parents=True)
+    (rh / "config.json").write_text(json.dumps({"language": "zh-TW", "modes": {"reply_lang": "block"}}), encoding="utf-8")
+    envr = {"SBK_HOME": str(rh), "SBK_VAULT": ""}
+    eng = "I can't tell you yet whether it's reasonable: I haven't compared the two versions yet, so I will do that now."
+    zh = "還不能說合不合理：兩個版本我還沒對過，現在去對，`C:/Users/x/report.pdf` 對完再回你。"
+
+    def said(text):
+        return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+    def peer_msg(body):
+        return {"type": "user", "isMeta": True, "origin": {"kind": "peer"}, "message": {"role": "user", "content": body}}
+    rt = base / "lang.jsonl"
+
+    def lang(recs, cwd):
+        jl(rt, recs)
+        rc, out, _ = run([H / "reply_lang.py"], {"transcript_path": str(rt), "cwd": str(cwd), "session_id": "s1"}, envr)
+        return out
+    o1 = lang([user("這個合理嗎?"), said(eng)], rh / "managers" / "study")
+    o2 = lang([user("這個合理嗎?"), said(zh)], rh / "managers" / "study")
+    o3 = lang([user("Scheduled start: your inbox has 1 unticked line(s)."), said(eng)], rh / "managers" / "study")
+    o4 = lang([user("這個合理嗎?"), said(zh), peer_msg("New work in your inbox (L0001): check the fee"), said(eng)], rh / "entry")
+    o5 = lang([peer_msg("Hand-over before this conversation is replaced by a fresh one (handover.py). x"), said(eng)], rh / "entry")
+    o6 = lang([user("這個合理嗎?"), said(zh), peer_msg("New work in your inbox (L0001): check the fee"), said(eng)], rh / "managers" / "study")
+    check("reply_lang: an English reply to the user's Chinese message is stopped once; a Chinese reply with a path, a reply to "
+          "the kit's English start prompt, a topic's reply to another session and the entry's hand-over pass; in the entry a reply "
+          "to another session's message counts (the user reads every entry reply)",
+          '"block"' in o1 and not o2.strip() and not o3.strip() and '"block"' in o4 and not o5.strip() and not o6.strip(),
+          [o1[:60], o2, o3, o4[:60], o5, o6])
     ve = base / "vault-en"
     en_names = nj["en"]
     (ve / en_names["sys_dir"] / en_names["ai_dir"]).mkdir(parents=True)

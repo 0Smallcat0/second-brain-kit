@@ -148,6 +148,12 @@
             "command": "sh \"__KIT__/run.sh\" windows_left.py",
             "timeout": 15,
             "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" reply_lang.py",
+            "timeout": 10,
+            "onFailure": "continue"
           }
         ]
       }
