@@ -1212,6 +1212,11 @@ def main():
         check("send: lands in the inbox", rc == 0 and "L0002" in out and "summarise chapter 3" in (home / "inbox" / "study.md").read_text(encoding="utf-8"), out + err)
         rc, out, err = run([KIT / "entry" / "send.py", "study", "summarise chapter 3", "--ledger", "L0002"], env=env)
         check("send: same text is not added twice", "already in the inbox" in out, out + err)
+        (home / "managers" / "lab").mkdir(parents=True)
+        rc, out, err = run([KIT / "entry" / "send.py", "lab", "FYI: chapter 3 is with study", "--ledger", "L0002"], env=env)
+        led = (home / "ledger.md").read_text(encoding="utf-8")
+        check("send: an FYI about an item another topic holds keeps its owner",
+              rc == 0 and "dispatched:study" in led and "dispatched:lab" not in led and "stays dispatched:study" in err, out + err + led)
         rc, out, _ = run([H / "inbox_notice.py"], {"cwd": str(home / "managers" / "study"), "hook_event_name": "SessionStart"}, env)
         check("inbox: off by default (Basic)", rc == 0 and out.strip() == "", out)
         envi = dict(env, SBK_MODE_INBOX_NOTICE="warn")
