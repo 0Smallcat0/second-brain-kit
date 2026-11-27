@@ -66,6 +66,7 @@ session must report to the entry in the same turn with the exact command.
 Tests: SBK_SESSION_DRYRUN=1 prints the claude commands instead of running them; SBK_AGENTS_JSON=<file>
 is read instead of `claude agents --json --all`.
 """
+import contextlib
 import datetime
 import json
 import os
@@ -73,6 +74,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -814,6 +816,68 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
     if not exe() and not dry():
         print("inbox: no claude command; %s waits until the user opens it" % name)
         return 4
+    with _open_lock(name, c) as got:
+        if not got:
+            print("running: %s (another call is opening it; the work waits in its inbox)" % name)
+            return 0
+        # another call (the entry's deliver, the alarm tick) may have opened it while this one waited:
+        # on 2026-11-28 00:55 both found course-psych stopped and resumed it 0.4 s apart (two live conversations)
+        allrows = rows_all()
+        now_rows = [r for r in allrows if r["alive"] and r["name"] not in _STOPPED]
+        if find(name, now_rows):
+            print("running: %s %s (opened by another call a moment ago)" % (name, find(name, now_rows)["id"]))
+            return 0
+        return _launch(name, c, d, first, text, fresh, allrows)
+
+
+@contextlib.contextmanager
+def _open_lock(name, c):
+    """One start per topic at a time across processes: <SBK_HOME>/state/opening/<name>.lock, created
+    exclusively, held while claude starts the conversation, removed after. A second caller waits up to
+    config "open_lock_wait_sec" (150) and then re-reads the list; a lock older than 10 minutes is stale."""
+    lock = send.home() / "state" / "opening" / (name + ".lock")
+    try:
+        wait = float(c.get("open_lock_wait_sec", 150))
+    except (TypeError, ValueError):
+        wait = 150.0
+    got = False
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    end = time.time() + wait
+    while True:
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            got = True
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > 600:
+                    lock.unlink()
+                    continue
+            except OSError:
+                pass
+            if time.time() >= end:
+                break
+            time.sleep(1)
+        except OSError:
+            got = True  # cannot lock here (read-only state folder): start as before
+            break
+    try:
+        yield got
+    finally:
+        if got:
+            try:
+                lock.unlink()
+            except OSError:
+                pass
+
+
+def _launch(name, c, d, first, text, fresh, allrows):
+    """The start itself (open_session holds the topic's lock)."""
     old = None if fresh else resumable(name, allrows)
     common = ["--permission-mode", permission_mode(name), "--settings", settings_arg(name),
               "--allowedTools", tools_for(name)]

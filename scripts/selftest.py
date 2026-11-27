@@ -1926,6 +1926,19 @@ def main():
         check("session models: session_models_renew applies when a topic starts a new conversation (owner 11-28: effort changes at renewal)",
               "--model opus --effort high" in out and "--model sonnet" not in out, out + err)
         (hb / "config.json").write_text(json.dumps(cfg_b), encoding="utf-8")
+        # one start per topic across processes (11-28 00:55: entry deliver + alarm tick resumed course-psych twice)
+        lk = hb / "state" / "opening" / "work.lock"
+        lk.parent.mkdir(parents=True, exist_ok=True)
+        lk.write_text("999", encoding="utf-8")
+        (hb / "config.json").write_text(json.dumps(dict(cfg_b, open_lock_wait_sec=2)), encoding="utf-8")
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
+        check("session open: while another call holds the topic's start lock, a second call does not start it again",
+              "another call is opening it" in out and "--bg" not in out and lk.exists(), out + err)
+        lk.unlink()
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
+        check("session open: without a lock it starts, and leaves no lock behind",
+              "--bg" in out and not lk.exists(), out + err)
+        (hb / "config.json").write_text(json.dumps(cfg_b), encoding="utf-8")
         check("session settings: by default only cross-session messages are accepted and the mode is dontAsk",
               "--permission-mode dontAsk" in out and "crossSessionInbound" in out
               and not (hb / "state" / "session-settings.json").exists(), out + err)
