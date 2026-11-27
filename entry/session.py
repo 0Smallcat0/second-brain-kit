@@ -249,6 +249,16 @@ def worker(name, row_id, text, now=None):
     w = c.get("worker") if isinstance(c.get("worker"), dict) else {}
     m = re.match(r"^\[worker\]\s*(\[chrome\]\s*)?", text, re.I)
     chrome, body = bool(m and m.group(1)), text[m.end():] if m else text
+    # `[worker] [codex] ...`: mechanical work (run a script, compare files, copy numbers) goes to another
+    # agent's own quota through config worker.codex_cmd, a command list with {brief} {cwd} {log}; without it
+    # (or with [chrome]) the row runs on claude as before
+    codex = None
+    mc = re.match(r"^\[codex\]\s*", body, re.I)
+    if mc:
+        body = body[mc.end():]
+        cmd = w.get("codex_cmd")
+        if isinstance(cmd, list) and cmd and all(isinstance(x, str) for x in cmd) and not chrome:
+            codex = cmd
     stamp = now.strftime("%Y%m%d-%H%M")
     wdir = send.home() / "workers"
     wdir.mkdir(parents=True, exist_ok=True)
@@ -287,7 +297,21 @@ def worker(name, row_id, text, now=None):
         env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
         env.pop("ANTHROPIC_API_KEY", None)
     log = send.home() / "logs" / ("worker-%s-%s.log" % (row_id, stamp))
-    if dry():
+    if codex:
+        other = None
+        cargs = [x.replace("{brief}", str(brief)).replace("{cwd}", str(folder(name))).replace("{log}", str(log))
+                 for x in codex]
+        if dry():
+            print("dry run: " + " ".join(cargs))
+            pid = 0
+        else:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            kw = {"start_new_session": True} if os.name != "nt" else {
+                "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+            with open(str(log) + ".run", "ab") as f:
+                pid = subprocess.Popen(cargs, cwd=str(wdir), stdin=subprocess.DEVNULL, stdout=f,
+                                       stderr=subprocess.STDOUT, env=child_env(name), **kw).pid
+    elif dry():
         run_claude(args)
         pid = 0
     else:
@@ -301,7 +325,8 @@ def worker(name, row_id, text, now=None):
     workers_file().parent.mkdir(parents=True, exist_ok=True)
     workers_file().write_text(json.dumps(st, indent=1), encoding="utf-8")
     count_wake(wst, "worker:" + row_id, now)
-    return "worker started for %s%s (%s)" % (name, " on the second account" if other else "", brief.name)
+    return "worker started for %s%s (%s)" % (name, " on codex" if codex else " on the second account" if other else "",
+                                            brief.name)
 
 
 def _renewed_file():

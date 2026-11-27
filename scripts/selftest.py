@@ -2132,6 +2132,20 @@ def main():
         (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0}}), encoding="utf-8")
         rc, out, err = run([AL, "--fire", "A05"], env=envw)
         check("worker row: not started twice while the last one is still running", "still running" in out, out + err)
+        # [worker] [codex]: mechanical rows run on config worker.codex_cmd (another agent's quota), not on claude
+        (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0},
+                                                    "worker": {"codex_cmd": ["codexrun", "-PromptPath", "{brief}", "-Cwd", "{cwd}"]}}), encoding="utf-8")
+        (hw / "alarms.md").write_text("| id | when | to | text |\n|---|---|---|---|\n"
+                                      "| A08 | daily 08:10 | study | [worker] [codex] run the counter script and copy its lines |\n", encoding="utf-8")
+        rc, out, err = run([AL, "--fire", "A08"], env=envw)
+        b8 = sorted((hw / "workers").glob("A08-*.md"))
+        check("worker row: [codex] runs the brief through worker.codex_cmd, not claude, and the brief drops the tag",
+              "dry run: codexrun -PromptPath" in out and "A08-" in out and "on codex" in out and "-p --name study-A08" not in out
+              and b8 and "[codex]" not in b8[0].read_text(encoding="utf-8"), out + err)
+        (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0}}), encoding="utf-8")
+        (hw / "state" / "workers.json").unlink()
+        rc, out, err = run([AL, "--fire", "A08"], env=envw)
+        check("worker row: [codex] without worker.codex_cmd runs on claude as before", "-p --name study-A08" in out, out + err)
         # --loop: the tick without an OS scheduler; one loop per folder
         hl = tmp / "home-loop"
         (hl / "state").mkdir(parents=True)
