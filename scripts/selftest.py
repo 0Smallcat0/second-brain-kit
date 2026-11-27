@@ -1244,6 +1244,22 @@ def main():
         check("ledger: done with evidence", rc == 0, out + err)
         rc, out, _ = run([L, "list"], env=env)
         check("ledger: list shows only open", "L0002" in out and "L0001" not in out, out)
+        # a professor's mail handed out as "resend the invites in the portal" was closed with no reply drafted
+        rc, out, err = run([KIT / "entry" / "send.py", "study",
+                            "Prof. Chang mail 09:04 thread 1a1f27fa6519a569: resend the UT and Purdue invites in the portal"], env=env)
+        lid = out.split()[0] if out else ""
+        led = (home / "ledger.md").read_text(encoding="utf-8")
+        inb = (home / "inbox" / "study.md").read_text(encoding="utf-8")
+        check("ledger: an item about a person's mail gets the reply note (tracker and inbox)",
+              rc == 0 and led.count("a reply draft in that thread") == 1 and "a reply draft in that thread" in inb, out + err)
+        rc, out, err = run([L, "done", lid, "--evidence", "UT and Purdue portals show the invites re-sent 11-27 10:05"], env=env)
+        check("ledger: closing it without saying where the reply is refused", rc != 0 and "reply" in (out + err), out + err)
+        rc, out, err = run([L, "done", lid, "--evidence", "portals re-sent 10:05; reply draft in thread 1a1f27fa6519a569 read back"], env=env)
+        check("ledger: closing it with the reply draft named passes", rc == 0, out + err)
+        rc, out, err = run([L, "add", "read the bank mail and note the maintenance window", "--done-when", "no reply owed, note written"], env=env)
+        check("ledger: a mail item whose text already covers the reply gets no note",
+              rc == 0 and "a reply draft in that thread" not in [x for x in (home / "ledger.md").read_text(encoding="utf-8").splitlines() if out.strip() in x][0], out + err)
+        run([L, "done", out.strip(), "--evidence", "note written in 61-01"], env=env)
         (home / "alarms.md").write_text(
             "| id | when | to | text |\n|---|---|---|---|\n"
             "| A01 | daily 21:00 | entry | review the ledger |\n"

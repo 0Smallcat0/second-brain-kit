@@ -48,6 +48,7 @@ def dispatch(manager, text, lid=None):
     """Tracker item (new, or the given one marked dispatched) + inbox line. Returns (lid, added)."""
     if not (home() / "managers" / manager).is_dir():
         sys.exit("no session folder: %s (create it from templates first)" % (home() / "managers" / manager))
+    text = ledger.with_reply_note(text)
     with ledger.locked():
         head, items = ledger.load()
         if lid is None:

@@ -30,6 +30,23 @@ from pathlib import Path
 LINE = re.compile(r"^- (L\d{4}) \| ([^|]+?) \| ([^|]+?) \| (.*?) \| ev: (.*)$")
 CLOSED = ("done", "dropped", "verified")
 LAZY = {"done", "ok", "okay", "fine", "yes", "完成", "做完", "好了", "沒問題", "n/a", "none", "-"}
+# An item about a message from a person (a mail, a LINE/Fiverr message) was closed when the asked
+# action was done while the person still waited for an answer (a professor's mail: the portal step was
+# done, no reply drafted). Such an item gets REPLY_NOTE when it is made, and closing it as done needs
+# the evidence to say where the reply is or why none is owed.
+MESSAGE = re.compile(r"(?i)\b(e-?mail|gmail|mail|LINE|Fiverr|buyer)\b|來信|寄來|信箱")
+REPLIED = re.compile(r"(?i)repl(y|ied)|draft|回信|回覆|草稿|不用回|不需回")
+REPLY_NOTE = ("reply: if the sender waits for an answer, a reply draft in that thread (read back) and the "
+              "user's to-do row are part of done; if none is owed, the closing evidence says why")
+
+
+def with_reply_note(text):
+    """Add REPLY_NOTE to the text of an item about a message from a person, unless the text already covers the reply."""
+    if MESSAGE.search(text) and not REPLIED.search(text):
+        return text + "; " + REPLY_NOTE
+    return text
+
+
 HEADER = ("# Ledger\n\nOne line per request. Statuses: open, dispatched:<session>, done, verified, dropped.\n"
           "Close with `ledger.py done Lxxxx --evidence \"...\"`.\n\n")
 
@@ -224,6 +241,7 @@ def cmd_add(args):
     text, to, _ = compose(args)
     if not text:
         sys.exit("add: text is empty")
+    text = with_reply_note(text)
     with locked():
         head, items = load()
         nxt = max([int(i[0][1:]) for i in items] + [0]) + 1
@@ -280,6 +298,9 @@ def cmd_close(status, args):
     with locked():
         head, items = load()
         it = find(items, ids[0])
+        if status != "dropped" and REPLY_NOTE in it[3] and not REPLIED.search(ev):
+            sys.exit("%s is about a message from a person: say in the evidence where the reply draft is "
+                     "(read back) or why no reply is owed (e.g. 'no reply owed: bank notice')" % it[0])
         it[1], it[4] = status, ev
         save(head, items)
     print(it[0], status)
