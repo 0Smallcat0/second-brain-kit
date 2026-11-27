@@ -1049,7 +1049,8 @@ def retire_check(name, now, text_routes=None):
     except ValueError:
         why.append("end date not readable: " + end)
     _, items = send.ledger.load()
-    mine = [i[0] for i in items if i[1].strip() in ("open", "dispatched:" + name)]
+    # an "open" item is still the entry's (not handed to a topic); counting it kept every topic forever
+    mine = [i[0] for i in items if i[1].strip() == "dispatched:" + name]
     if mine:
         why.append("open tracker items " + ", ".join(mine[:5]) + ("..." if len(mine) > 5 else ""))
     if unticked(name):

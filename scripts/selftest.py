@@ -1662,16 +1662,26 @@ def main():
         agents.write_text(json.dumps([
             {"id": "rs1", "name": "omega", "state": "stopped", "kind": "background", "cwd": str(hw / "managers" / "omega"),
              "startedAt": 1, "sessionId": "sess-rs1"}]), encoding="utf-8")
+        led_r = hw / "ledger.md"
+        saved_led_r = led_r.read_text(encoding="utf-8") if led_r.exists() else None
+        led_r.write_text((saved_led_r or "# Ledger\n\n") + "- L0777 | open | 2026-12-01T08:00:00 | the entry's own item | ev: \n"
+                         "- L0778 | dispatched:beta | 2026-12-01T08:00:00 | beta work | ev: \n", encoding="utf-8")
         rc, out, err = run([S, "retire", "--dry-run", "--now", "2026-12-10T09:00"], env=envl)
         check("session retire: dry run retires only the topic past its end with nothing left; the others say why they stay",
               "omega            retired" in out and "alarm Z91" in out and "beta             kept: ends 2027-02-01" in out
               and "gamma            kept: no end date" in out and "maintenance" not in out and "---" not in out
               and "claude rm" not in out, out + err)
+        check("session retire: an open item the entry still holds keeps no topic; an item dispatched to a topic keeps that one",
+              "omega            retired" in out and "L0777" not in out and "open tracker items L0778" in out, out + err)
         rc, out, err = run([S, "retire", "--now", "2026-12-10T09:00"], env=envw)
         rt = (hw / "routes.md").read_text(encoding="utf-8")
         check("session retire: the topic's rows leave the list (claude rm), its routes.md row moves to Retired, the folder stays",
               "| a | omega | s | x |\n" not in rt.split("## When")[0] and "## Retired" in rt
               and "| a | omega | s | x | (retired 2026-12-10)" in rt and (hw / "managers" / "omega").is_dir(), out + err + rt)
+        if saved_led_r is None:
+            led_r.unlink()
+        else:
+            led_r.write_text(saved_led_r, encoding="utf-8")
         if saved_routes is None:
             (hw / "routes.md").unlink()
         else:
