@@ -1406,6 +1406,14 @@ def main():
         rc2, out2, err2 = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.display('study'), session.display('entry'), session.display('other'))" % str(KIT / "entry")], env=envl)
         check("session names: the name shown comes from routes.md (resume and push use it; the folder stays the id)",
               "--resume sess-s --bg -n 課｜讀書" in out and "課｜讀書 入口 other" in out2, out + err + out2 + err2)
+        # a conversation killed by a crash or reboot shows state failed: it is continued, not replaced by a new one
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; "
+                            "rows = [dict(name='study', alive=False, sessionId='old', state='stopped', startedAt=1), "
+                            "dict(name='study', alive=False, sessionId='crashed', state='failed', startedAt=2), "
+                            "dict(name='study', alive=True, sessionId='live', state='busy', startedAt=3)]; "
+                            "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envl)
+        check("session resume: a conversation left failed by a crash or reboot is continued (newest not-alive one)",
+              out.strip() == "crashed", out + err)
         (hw / "routes.md").unlink()
         # start line: <SBK_HOME>/local/start_line.py's first printed line is added to every start message
         (hw / "local").mkdir(exist_ok=True)

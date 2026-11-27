@@ -488,10 +488,10 @@ def running():
 
 
 def resumable(name, rows=None):
-    """The newest stopped conversation of NAME (state done or stopped, not alive), or None."""
+    """The newest stopped conversation of NAME (state done, stopped or failed, not alive), or None."""
     rows = rows if rows is not None else rows_all()
     cands = [r for r in rows if r["name"] == name and not r["alive"] and r["sessionId"]
-             and r["state"] in ("done", "stopped", "")]
+             and r["state"] in ("done", "stopped", "failed", "")]  # failed = process killed (crash, reboot): continue it too
     return max(cands, key=lambda r: r["startedAt"]) if cands else None
 
 
