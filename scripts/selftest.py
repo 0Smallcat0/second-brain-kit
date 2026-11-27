@@ -1389,6 +1389,36 @@ def main():
         rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.dedupe())" % str(KIT / "entry")], env=envl)
         check("session duplicates: two busy conversations of one topic are reported, neither is stopped",
               "claude stop" not in out and "also busy, left running: id0" in out, out + err)
+        # priority: a hot topic (deadline today, the user waiting) gets a place first and is never stopped for
+        # one that is not hot; config session_priority orders the rest (kiki 11-27 waited 10+ minutes)
+        hotf = hw / "state" / "hot.json"; hotf.parent.mkdir(parents=True, exist_ok=True)
+        hotf.write_text(json.dumps({"work": "2099-01-01T00:00"}), encoding="utf-8")
+        ag(("study", "busy"), ("maintenance", "busy"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session priority: a hot topic starts one over the cap when every place is busy",
+              rc == 0 and "one over the cap" in out and "claude --bg -n work" in out, out + err)
+        hotf.write_text(json.dumps({"beta": "2099-01-01T00:00"}), encoding="utf-8")
+        ag(("study", "busy"), ("beta", "idle"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session priority: an idle hot topic is not stopped to make room for one that is not hot",
+              rc == 3 and "claude stop" not in out and "claude --bg" not in out, out + err)
+        (hw / "managers" / "hotone").mkdir(parents=True, exist_ok=True)
+        (hw / "inbox" / "hotone.md").write_text("- [ ] L0011 | x | pay today\n", encoding="utf-8")
+        hotf.write_text(json.dumps({"hotone": "2099-01-01T00:00"}), encoding="utf-8")
+        ag(("study", "busy"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session priority: while a hot topic waits, another topic does not take the last place",
+              rc == 3 and "kept for hotone" in out and "claude --bg" not in out, out + err)
+        (hw / "inbox" / "hotone.md").write_text("- [x] L0011 | x | pay today\n", encoding="utf-8")
+        hotf.unlink()
+        (hw / "config.json").write_text(json.dumps(dict(json.loads((hw / "config.json").read_text(encoding="utf-8")),
+                                                         session_priority=["maintenance"])), encoding="utf-8")
+        ag(("maintenance", "idle"), ("beta", "idle"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session priority: over the cap the topic lower in session_priority is stopped first (not the oldest)",
+              rc == 0 and "claude stop id1" in out and "claude stop id0" not in out, out + err)
+        cj = json.loads((hw / "config.json").read_text(encoding="utf-8")); cj.pop("session_priority")
+        (hw / "config.json").write_text(json.dumps(cj), encoding="utf-8")
         # one tick, several sessions waiting: `claude agents` lags behind (lists a just-stopped session, not a
         # just-started one), so the tick counts what it started and stopped itself and never goes over the cap
         (hw / "inbox" / "study.md").write_text("- [x] L0009 | x | done\n", encoding="utf-8")
@@ -1445,6 +1475,16 @@ def main():
                             "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envr)
         check("session resume: a failed start with no saved transcript is skipped; the older stopped one is continued",
               out.strip() == "old", out + err)
+        # two stopped conversations: the one that worked last is continued, not the one started last
+        (ccr / "projects" / "p" / "worked.jsonl").write_text("x" * 6000, encoding="utf-8")
+        (ccr / "projects" / "p" / "dup.jsonl").write_text("x" * 6000, encoding="utf-8")
+        os.utime(ccr / "projects" / "p" / "dup.jsonl", (1000000000, 1000000000))
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; "
+                            "rows = [dict(name='study', alive=False, sessionId='worked', state='stopped', startedAt=1), "
+                            "dict(name='study', alive=False, sessionId='dup', state='stopped', startedAt=2)]; "
+                            "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envr)
+        check("session resume: of two stopped conversations the one whose transcript moved last is continued",
+              out.strip() == "worked", out + err)
         (hw / "routes.md").unlink()
         # start line: <SBK_HOME>/local/start_line.py's first printed line is added to every start message
         (hw / "local").mkdir(exist_ok=True)

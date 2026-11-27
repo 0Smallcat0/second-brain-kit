@@ -189,6 +189,8 @@ def drain(now):
     if (c.get("routing") != "live" and not session.dry()) or not managers.is_dir():
         return
     waiting = [d.name for d in sorted(managers.iterdir()) if d.is_dir() and session.unticked(d.name)]
+    hot = session.hot_all()
+    waiting.sort(key=lambda n: session.rank(n, hot), reverse=True)  # hot first, then session_priority
     if not waiting:
         return  # nothing waits: no claude call, no quota
     rows = session.running()

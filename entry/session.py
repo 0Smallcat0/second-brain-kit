@@ -28,6 +28,12 @@
     session.py deliver NAME --file PATH     the same, the text read from a UTF-8 file (for scripts: quotes and
                                             line breaks do not survive every command line)
     session.py stop NAME                    stop NAME; its conversation is kept, its state is its task.md
+    session.py hot [NAME [HOURS]]           NAME is urgent for HOURS (default 6; 0 clears): a deadline today or
+                                            the user in the middle of something there. Over the cap it gets a
+                                            place first, is never stopped for a topic that is not hot, may go
+                                            one over the cap, and while it waits no other topic takes the last
+                                            place. Without NAME: list. config.json "session_priority" (a list
+                                            of names, most important first) orders the rest.
     session.py trust                        mark the kit folder as trusted, so background sessions can start there
 
 How it works. A session is Claude Code started in <SBK_HOME>/managers/<NAME>/ (the entry: <SBK_HOME>/entry/)
@@ -496,12 +502,55 @@ def _has_transcript(sid):
 
 
 def resumable(name, rows=None):
-    """The newest stopped conversation of NAME (state done, stopped or failed, not alive), or None."""
+    """The stopped conversation of NAME (state done, stopped or failed, not alive) that worked last, or None.
+    By the transcript's last write, not by start: a duplicate opened later but idle (kiki 11-27, acf9eb9c
+    opened 12:00, stopped 12:08) was continued instead of the conversation doing the work (280f2b64)."""
     rows = rows if rows is not None else rows_all()
     cands = [r for r in rows if r["name"] == name and not r["alive"] and r["sessionId"]
              and r["state"] in ("done", "stopped", "failed", "")  # failed = process killed (crash, reboot): continue it too
              and (r["state"] != "failed" or _has_transcript(r["sessionId"]))]  # a failed start that never saved one cannot be resumed
-    return max(cands, key=lambda r: r["startedAt"]) if cands else None
+    return max(cands, key=lambda r: (_last_active(r), r["startedAt"])) if cands else None
+
+
+def hot_file():
+    return send.home() / "state" / "hot.json"
+
+
+def hot_all(now=None):
+    """{name: until} of topics marked urgent whose time has not passed."""
+    now = now or datetime.datetime.now()
+    try:
+        d = json.loads(hot_file().read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out = {}
+    for n, u in (d.items() if isinstance(d, dict) else []):
+        try:
+            if datetime.datetime.strptime(u, "%Y-%m-%dT%H:%M") > now:
+                out[n] = u
+        except Exception:
+            pass
+    return out
+
+
+def set_hot(name, hours=6.0, now=None):
+    now = now or datetime.datetime.now()
+    d = hot_all(now)
+    if hours > 0:
+        d[name] = (now + datetime.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M")
+    else:
+        d.pop(name, None)
+    hot_file().parent.mkdir(parents=True, exist_ok=True)
+    hot_file().write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    return d
+
+
+def rank(name, hot=None):
+    """Higher = gets a place first and is stopped last: hot topics, then config "session_priority" order."""
+    hot = hot_all() if hot is None else hot
+    pr = cfg().get("session_priority") or []
+    pos = pr.index(name) if name in pr else len(pr)
+    return (1 if name in hot else 0, -pos)
 
 
 def find(name, rows=None):
@@ -618,6 +667,8 @@ def wake_ok(name, c, now):
     day = now.strftime("%Y-%m-%d")
     if st.get("day") != day:
         st = {"day": day, "count": 0, "last": st.get("last", {})}
+    if name in hot_all(now):
+        return True, "", st  # urgent: a limit must not hold it, and while it waits it keeps the last place
     if st["count"] >= per_day:
         return False, "daily limit %d reached" % per_day, st
     last = st.get("last", {}).get(name)
@@ -711,18 +762,33 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
     others = [r for r in rows if r["name"] != "entry"]
     pending = sorted(n for n in _OPENED if n != "entry" and not find(n, rows))
     cap = int(c.get("max_sessions", 2))
+    hot = hot_all()
+    me = rank(name, hot)
+    if name != "entry" and not replace_ok and name not in hot:
+        # a hot topic waiting for a place keeps the last one: on 11-27 kiki (fees due that day, the user
+        # waiting) did not start for 10+ minutes because every place the entry freed was taken by the tick
+        waits = sorted(n for n in hot if n != name and unticked(n) and not find(n, rows) and n not in _OPENED)
+        if waits and len(others) + len(pending) + 1 >= cap:
+            print("CAP: the last place is kept for %s (hot); %s waits in its inbox (the alarm tick retries)"
+                  % (", ".join(waits), name))
+            return 3
     if name != "entry" and not replace_ok and len(others) + len(pending) >= cap:
+        # least important first, then oldest; a hot topic is never stopped for one that is not hot
         idle = sorted((r for r in others if r["status"] == "idle" and not unticked(r["name"])
-                       and r["name"] not in _OPENED), key=lambda r: r["startedAt"])
+                       and r["name"] not in _OPENED and not (r["name"] in hot and name not in hot)),
+                      key=lambda r: (rank(r["name"], hot), r["startedAt"]))
         # stop as many idle ones as it takes to get under the cap, not one per start: after the cap was
         # lowered (6 -> 4, 2026-11-27) one-for-one swaps kept 7-9 running for good on a PC short of RAM
         need = len(others) + len(pending) - cap + 1
         for r in idle[:need]:
             stop(r["name"], rows)
-        if len(idle) < need:
+        left = len(others) + len(pending) - min(len(idle), need)
+        if len(idle) < need and not (name in hot and left < cap + 1):
             print("CAP: %d of %d sessions are busy; %s waits in its inbox (the alarm tick retries)"
-                  % (len(others) + len(pending) - len(idle), cap, name))
+                  % (left, cap, name))
             return 3
+        if len(idle) < need:
+            print("CAP: %s is hot: started one over the cap (%d of %d)" % (name, left + 1, cap))
     if not exe() and not dry():
         print("inbox: no claude command; %s waits until the user opens it" % name)
         return 4
@@ -1317,6 +1383,17 @@ def main():
         print("%s: %s" % (rest[0], deliver(rest[0], " ".join(rest[1:]), lid, sched)))
     elif cmd == "stop" and len(a) >= 2:
         stop(a[1])
+    elif cmd == "hot":
+        if len(a) >= 2:
+            try:
+                hours = float(a[2]) if len(a) >= 3 else 6.0
+            except ValueError:
+                sys.exit("hot: HOURS must be a number")
+            set_hot(a[1], hours)
+        for n, u in sorted(hot_all().items()):
+            print("%-14s hot until %s" % (n, u))
+        if not hot_all():
+            print("no topic is hot")
     elif cmd == "trust":
         trust()
     else:
