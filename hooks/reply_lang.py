@@ -12,7 +12,8 @@ kit or another session typed is English and its reply is internal); in the entry
 every turn but a hand-over, since the user reads all of the entry's replies there.
 
 Modes (config.json modes.reply_lang): off; log (default: one line per English reply in
-<SBK_HOME>/logs/reply_lang.log); block (stop once and ask for the same reply in the user's language).
+<SBK_HOME>/logs/reply_lang.log); block (in the entry, stop once and ask for the same reply in the user's
+language; elsewhere still log only).
     python reply_lang.py --scan <transcript.jsonl> [--entry]   list the English replies of a transcript (replay;
     an entry transcript is told by its project folder name or --entry)
 """
@@ -121,10 +122,11 @@ def main():
         return
     kind, start, _, text = tt[-1]
     text = data.get("last_assistant_message") or text
-    if not english(text) or not counts(kind, start, in_entry(data.get("cwd") or os.getcwd())):
+    entry = in_entry(data.get("cwd") or os.getcwd())
+    if not english(text) or not counts(kind, start, entry):
         return
     log("reply_lang", "%s %s: %s" % (data.get("session_id", "")[:8], kind, " ".join(text.split())[:160]))
-    if m == "block":
+    if m == "block" and entry:  # block stops only the entry, the one the user reads; topics are logged
         emit({"decision": "block", "reason": "This reply to the user is in English; the user's language is "
               + str(config().get("language")) + ". Send the same reply again in that language (code, paths and "
               "quotes may stay as they are), short, answer first."})

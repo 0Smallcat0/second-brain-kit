@@ -1000,10 +1000,10 @@ def v8_tests(tmp, cfg):
     o4 = lang([user("這個合理嗎?"), said(zh), peer_msg("New work in your inbox (L0001): check the fee"), said(eng)], rh / "entry")
     o5 = lang([peer_msg("Hand-over before this conversation is replaced by a fresh one (handover.py). x"), said(eng)], rh / "entry")
     o6 = lang([user("這個合理嗎?"), said(zh), peer_msg("New work in your inbox (L0001): check the fee"), said(eng)], rh / "managers" / "study")
-    check("reply_lang: an English reply to the user's Chinese message is stopped once; a Chinese reply with a path, a reply to "
+    check("reply_lang: an English reply to the user's Chinese message is stopped once in the entry (a topic only logs it); a Chinese reply with a path, a reply to "
           "the kit's English start prompt, a topic's reply to another session and the entry's hand-over pass; in the entry a reply "
           "to another session's message counts (the user reads every entry reply)",
-          '"block"' in o1 and not o2.strip() and not o3.strip() and '"block"' in o4 and not o5.strip() and not o6.strip(),
+          not o1.strip() and "這個合理嗎" not in o1 and '"block"' in lang([user("這個合理嗎?"), said(eng)], rh / "entry") and not o2.strip() and not o3.strip() and '"block"' in o4 and not o5.strip() and not o6.strip(),
           [o1[:60], o2, o3, o4[:60], o5, o6])
     ve = base / "vault-en"
     en_names = nj["en"]
