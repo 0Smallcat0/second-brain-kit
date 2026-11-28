@@ -137,6 +137,17 @@
             "onFailure": "continue"
           }
         ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|Bash|PowerShell|mcp__claude-in-chrome__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" report_notice.py",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
       }
     ],
     "Stop": [
@@ -145,6 +156,12 @@
           {
             "type": "command",
             "command": "sh \"__KIT__/run.sh\" stop_evidence.py",
+            "timeout": 15,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" report_notice.py",
             "timeout": 15,
             "onFailure": "continue"
           },

@@ -39,6 +39,8 @@ Report without being asked (live routing, the entry running): each tick also loo
 topic is waiting for a date, not stopped. Both are found by reading files and the session list; no model
 is used to find them. The entry then
 opens the evidence or the topic's task.md and tells the user what they need to know.
+(c) What the user typed himself in a topic conversation is sent to the entry at the next tick (owner_words); the
+prompts the kit types there are listed in state/kit-sent.jsonl and are not sent.
 
 Computer off or asleep: nothing runs then. At the next tick a recurring row that was missed fires
 once, marked "(late)", however many periods were missed; a one-time row fires late too. A row seen
@@ -389,6 +391,150 @@ def stuck(now):
     return text
 
 
+def owner_words_file():
+    return send.home() / "state" / "owner-words.json"
+
+
+def _project_dir(folder):
+    """Where Claude Code keeps the transcripts of conversations started in FOLDER."""
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    return base / re.sub(r"[^A-Za-z0-9]", "-", str(folder))
+
+
+def _local_time(ts):
+    try:
+        return datetime.datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
+    except Exception:
+        return None
+
+
+def _kit_heads(now, days=3):
+    """sent_head() of every prompt the kit typed into a session in the last DAYS days (session.note_sent)."""
+    f = session.kit_sent_file()
+    try:
+        lines = f.read_text(encoding="utf-8").splitlines()
+    except Exception:
+        return set()
+    cut = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    keep, heads = [], set()
+    for line in lines:
+        try:
+            j = json.loads(line)
+        except Exception:
+            continue
+        if str(j.get("at", "")) >= cut:
+            keep.append(line)
+            heads.add(j.get("head", ""))
+    if len(keep) < len(lines) and f.stat().st_size > 200000:
+        try:
+            f.write_text("\n".join(keep) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+    return heads
+
+
+OWNER_SKIP = ("Another Claude session sent a message", "<cross-session-message", "This session is being continued")
+
+
+def _owner_text(rec, heads, human_text):
+    """The user's own words in a topic transcript record, or None (kit prompts, other sessions, scripted runs)."""
+    t = human_text(rec)
+    if not t or t.startswith(OWNER_SKIP):
+        return None
+    if str(rec.get("entrypoint") or "").startswith("sdk") or rec.get("promptSource") in ("sdk", "system"):
+        return None
+    if session.sent_head(t) in heads:
+        return None
+    return t
+
+
+def owner_words(now):
+    """Tell the entry what the user wrote directly in a topic conversation (he opened it and typed there), at the next
+    tick: the entry does not see those words otherwise (seen: he told a topic that a bot had joined a server; the topic
+    told the entry 11 minutes later, after he had asked the entry why it did not know). A prompt the kit typed there
+    looks the same in the transcript and is told apart by state/kit-sent.jsonl. Reads only what the transcripts
+    gained since the last tick (state/owner-words.json); the first run only notes where each file ends. One courier
+    push for all topics, only when there is something; words not delivered wait for the next tick."""
+    c = session.cfg()
+    if c.get("routing") != "live" and not session.dry():
+        return ""
+    managers = send.home() / "managers"
+    if not managers.is_dir():
+        return ""
+    import handover  # puts the hooks folder on the path; human_text is the same rule the hand-over uses
+    try:
+        st = json.loads(owner_words_file().read_text(encoding="utf-8"))
+    except Exception:
+        st = {}
+    first = "since" not in st
+    since = st.get("since") or ""
+    pos, told, pending = st.get("pos") or {}, st.get("told") or {}, list(st.get("pending") or [])
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
+    heads = _kit_heads(now)
+    new_pos, found = {}, []
+    for d in sorted(managers.iterdir()):
+        if not d.is_dir() or d.name == "entry":
+            continue
+        pdir = _project_dir(d)
+        for f in (sorted(pdir.glob("*.jsonl")) if pdir.is_dir() else []):
+            key = str(f)
+            try:
+                size = f.stat().st_size
+            except OSError:
+                continue
+            start = pos.get(key)
+            new_pos[key] = size
+            if first or start == size:
+                continue
+            known = start is not None and start <= size
+            start = start if known else 0  # a new file: a resumed conversation copies the old records into it
+            try:
+                with open(f, "rb") as fh:
+                    fh.seek(start)
+                    data = fh.read(size - start)
+            except OSError:
+                new_pos[key] = pos.get(key, 0)
+                continue
+            end = data.rfind(b"\n") + 1
+            new_pos[key] = start + end  # a line still being written is read at the next tick
+            for line in data[:end].splitlines():
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                text = _owner_text(rec, heads, handover.human_text)
+                if not text:
+                    continue
+                when = _local_time(rec.get("timestamp"))
+                if not when or (not known and when.strftime("%Y-%m-%dT%H:%M:%S") <= since):
+                    continue
+                uid = rec.get("uuid") or "%s:%s" % (key, rec.get("timestamp"))
+                if uid in told:
+                    continue
+                told[uid] = stamp
+                one = " ".join(text.split())
+                found.append((when, "%s %s: 「%s」" % (d.name, when.strftime("%m-%d %H:%M"),
+                                                       one if len(one) <= 600 else one[:600] + "…")))
+    pending += [line for _, line in sorted(found)]
+    sent = ""
+    if pending and (session.find("entry") or session.dry()):
+        text = ("The user wrote directly in a topic conversation, not through you (found by the alarm tick). Bring "
+                "your picture of that topic up to date (its task.md, the tracker) and act on what concerns you or "
+                "another topic; the topic itself acts on his words, so do not pass them to it again.\n- "
+                + "\n- ".join(pending[-30:]))
+        if session.push("entry", text):
+            sent, pending = text, []
+    cut = (now - datetime.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S")
+    st = {"since": stamp, "pos": new_pos, "told": {k: v for k, v in told.items() if v >= cut},
+          "pending": pending[-30:]}
+    try:
+        owner_words_file().parent.mkdir(parents=True, exist_ok=True)
+        owner_words_file().write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:
+        pass
+    return sent
+
+
 def keep_entry(now):
     """config.json "keep_entry": true (live routing): the entry is the conversation the user talks to, also
     from another device, and the supervisor may stop an idle one (low memory, a restart of the computer).
@@ -522,6 +668,9 @@ def tick(now):
         for line in session.dedupe():
             print("DUPLICATE: " + line)
     drain(now)
+    said = owner_words(now)
+    if said:
+        print("owner words: %d line(s) sent to the entry:\n  " % said.count("\n- ") + said.replace("\n", "\n  "))
     jam = stuck(now)
     if jam:
         print("stuck: %d topic(s) told to the entry:\n  " % jam.count("\n- ") + jam.replace("\n", "\n  "))

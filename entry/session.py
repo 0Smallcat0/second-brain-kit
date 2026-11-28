@@ -974,6 +974,29 @@ def _open_lock(name, c):
                 pass
 
 
+def kit_sent_file():
+    return send.home() / "state" / "kit-sent.jsonl"
+
+
+def sent_head(text):
+    """What kit-sent.jsonl keeps of a prompt and what the tick compares: its first 200 characters without white space."""
+    return re.sub(r"\s+", "", text or "")[:200]
+
+
+def note_sent(name, msg):
+    """Remember a prompt the kit types into a session. In the transcript it is a record exactly like the user typing
+    there himself (origin human, promptSource typed; one typed into a running session has no SessionStart before it),
+    so the alarm tick tells the two apart by this list (alarm.py owner_words)."""
+    try:
+        f = kit_sent_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "name": name,
+                                 "head": sent_head(msg)}, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def _launch(name, c, d, first, text, fresh, allrows):
     """The start itself (open_session holds the topic's lock)."""
     old = None if fresh else resumable(name, allrows)
@@ -984,6 +1007,7 @@ def _launch(name, c, d, first, text, fresh, allrows):
         common += ["--add-dir", c["vault"]]
     if old:
         msg = text if text is not None else (first or "Your inbox has new work.")
+        note_sent(name, msg)
         rc, out = run_claude(["--resume", old["sessionId"], "--bg", "-n", display(name)] + common + ["--", msg], cwd=d, timeout=120, name=name)
         if rc == 0 or dry():
             _OPENED.add(name)
@@ -1001,7 +1025,9 @@ def _launch(name, c, d, first, text, fresh, allrows):
             i = common.index(k)
             del common[i:i + 2]
     common += model_args(name, new=True)
-    args = ["--bg", "-n", display(name)] + common + ["--", text if text is not None else intro(name, first)]
+    msg = text if text is not None else intro(name, first)
+    note_sent(name, msg)
+    args = ["--bg", "-n", display(name)] + common + ["--", msg]
     rc, out = run_claude(args, cwd=d, timeout=120, name=name)
     m = re.search(r"backgrounded\W+([0-9a-f]{6,})", out)
     if rc != 0 and not dry():
@@ -1548,7 +1574,16 @@ def main():
             now = datetime.datetime.strptime(a[a.index("--now") + 1], "%Y-%m-%dT%H:%M")
         retire_topics(apply="--dry-run" not in a, now=now)
     elif cmd == "open" and len(a) >= 2:
-        sys.exit(open_session(a[1], " ".join(a[2:])))
+        words = " ".join(a[2:])
+        rc = open_session(a[1], words)
+        if rc == 0 and words.strip() and a[1] not in _OPENED:
+            # already running: open_session starts nothing, so the words went nowhere (seen: the entry's message
+            # to a running topic printed "running: <topic> <id>" and never reached it)
+            ok = push(a[1], words)
+            print(("words pushed into the running %s" if ok else
+                   "NOT DELIVERED: %s runs and the push failed; use send.py") % a[1])
+            rc = 0 if ok else 1
+        sys.exit(rc)
     elif cmd == "push" and len(a) >= 3:
         sys.exit(0 if push(a[1], " ".join(a[2:])) else 1)
     elif cmd == "deliver" and len(a) >= 3:

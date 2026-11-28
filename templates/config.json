@@ -20,6 +20,7 @@
     "read_whole": "deny",
     "requests_reinject": "warn",
     "stop_evidence": "log",
+    "report_notice": "warn",
     "vault_snapshot": "warn",
     "usage_warn": "off",
     "inbox_notice": "off",

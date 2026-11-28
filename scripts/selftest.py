@@ -1178,6 +1178,89 @@ def main():
         rc, out, _ = run([H / "stop_evidence.py", "--replay", t], None, env)
         check("stop: --replay works", rc == 0 and "BLOCK" in out, out)
 
+        # ---- report_notice: a change the user can see, at the step (seen: a bot joined at 01:14, the entry heard 01:25) ----
+        import datetime as _dt
+        RN = H / "report_notice.py"
+
+        def at(ago, rec):
+            rec = dict(rec)
+            rec["timestamp"] = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            return rec
+
+        def tl(tid, name, inp, ago):
+            r = tool(name, inp)
+            r["message"]["content"][0]["id"] = tid
+            return at(ago, r)
+        tdir = home / "managers" / "contest"
+        edir = home / "entry"
+        tdir.mkdir(parents=True, exist_ok=True)
+        edir.mkdir(parents=True, exist_ok=True)
+        post = {"command": "cd D:/bot && venv/Scripts/python.exe -X utf8 post.py --channel general --file p.txt"}
+        rt = tmp / "rn.jsonl"
+
+        def rn(recs, inp, name="Bash", cwd=tdir, tid="now", e=None):
+            jl(rt, recs)
+            return run([RN], {"hook_event_name": "PostToolUse", "tool_name": name, "tool_input": inp, "tool_use_id": tid,
+                              "transcript_path": str(rt), "cwd": str(cwd)}, e or env)
+        u0 = at(900, user("post the first message"))
+        rc, out, _ = rn([u0, tl("now", "Bash", post, 1)], post)
+        check("report_notice: a post from a topic gets the note to tell the entry at that step",
+              rc == 0 and "report_notice" in out and 'SendMessage to \\"entry\\"' in out and "post.py" in out, out)
+        rpath = home / "routes.md"
+        old_routes = rpath.read_text(encoding="utf-8") if rpath.exists() else None
+        rpath.write_text("# Routes\n\n## Names in the session list\n\n| session | shown as |\n|---|---|\n"
+                                        "| entry | Front desk |\n", encoding="utf-8")
+        rc, out, _ = rn([u0, tl("now", "Bash", post, 1)], post)
+        check("report_notice: the note names the entry as the session list shows it (what SendMessage takes)",
+              rc == 0 and 'SendMessage to \\"Front desk\\"' in out, out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result(), tl("a2", "SendMessage", {"to": "Front desk", "message": "x"}, 50)])
+        rc, out, _ = run([RN], {"hook_event_name": "Stop", "transcript_path": str(rt), "cwd": str(tdir)},
+                         dict(env, SBK_MODE_REPORT_NOTICE="block"))
+        check("report_notice: a message to that name counts as telling the entry", rc == 0 and out.strip() == "", out)
+        if old_routes is None:
+            rpath.unlink()
+        else:
+            rpath.write_text(old_routes, encoding="utf-8")
+        rc, out, _ = rn([u0, tl("now", "Bash", post, 1)], post, cwd=edir)
+        check("report_notice: the entry itself gets no note", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0, tl("now", "Bash", post, 1)], post, cwd=tmp)
+        check("report_notice: a conversation outside the topic folders gets no note", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0], {"command": "grep -n bob owner-todo.md; cat post.py"})
+        check("report_notice: reading the to-do list or a post script is not a step", rc == 0 and out.strip() == "", out)
+        todo = {"command": "python -c \"P='owner-todo.md'; L=open(P).read(); open(P,'w').write(L)\""}
+        done = {"command": "python -X utf8 ../../bin/ledger.py done L0995 --evidence \"read back\""}
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120)], done)
+        check("report_notice: a second step soon after, the entry not told yet: one note was enough", rc == 0 and out.strip() == ""
+              and "(noted already)" in (home / "logs" / "report_notice.log").read_text(encoding="utf-8"), out)
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "SendMessage", {"to": "entry", "message": "x"}, 60)], done)
+        check("report_notice: after a message to the entry the next step gets a note again", rc == 0 and "ledger.py done" in out, out)
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), at(60, user("bot is in"))], done)
+        check("report_notice: a new message from the user starts a new stretch", rc == 0 and "report_notice" in out, out)
+        nav = lambda tid, url: tl(tid, "mcp__claude-in-chrome__navigate", {"tabId": 5, "url": url}, 300)
+        up = {"tabId": 5, "ref": "r1", "paths": ["D:/x/request.md"]}
+        rc, out, _ = rn([u0, nav("n1", "https://chatgpt.com/?temporary-chat=true")], up, name="mcp__claude-in-chrome__file_upload")
+        check("report_notice: a file upload to an AI chat site (a consult) is not a step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0, nav("n1", "https://www.kaggle.com/competitions/x/submit")], up, name="mcp__claude-in-chrome__file_upload")
+        check("report_notice: a file upload on a contest page is a step", rc == 0 and "file upload" in out, out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result()])
+        stop = {"hook_event_name": "Stop", "transcript_path": str(rt), "cwd": str(tdir)}
+        rc, out, _ = run([RN], stop, env)
+        check("report_notice: Stop in the default mode only logs a turn whose post the entry never heard",
+              rc == 0 and out.strip() == "" and "warn: stop" in (home / "logs" / "report_notice.log").read_text(encoding="utf-8"), out)
+        envr = dict(env, SBK_MODE_REPORT_NOTICE="block")
+        rc, out, _ = run([RN], stop, envr)
+        check("report_notice: Stop in block mode stops that turn once", rc == 0 and '"decision": "block"' in out, out)
+        rc, out, _ = run([RN], dict(stop, stop_hook_active=True), envr)
+        check("report_notice: ... and the second Stop passes", rc == 0 and out.strip() == "", out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result(), tl("a2", "SendMessage", {"to": "entry", "message": "posted"}, 50)])
+        rc, out, _ = run([RN], stop, envr)
+        check("report_notice: Stop passes when the entry heard after the step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = run([RN], dict(stop, cwd=str(edir)), envr)
+        check("report_notice: Stop never stops the entry", rc == 0 and out.strip() == "", out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result()])
+        rc, out, _ = run([RN, "--replay", rt], None, env)
+        check("report_notice: --replay lists the note and the stop", rc == 0 and "NOTE" in out and "STOP" in out, out)
+
         # ---- compaction re-injection ----
         t2 = tmp / "t2.jsonl"
         jl(t2, [user("first request: tidy my notes"),
@@ -1616,6 +1699,54 @@ def main():
               "stuck:" not in out and rc == 0, out + err)
         lc.unlink()
         sf.unlink(missing_ok=True)
+        # The user typed into a topic himself; the entry heard of it only when he asked it, 9 minutes later.
+        # The tick sends the entry what he typed in a topic; what the kit typed there (kit-sent.jsonl) is not sent.
+        def rec(local, text, src="typed", kind="human", uid=None, **kw):
+            ts = datetime.datetime.strptime(local, "%Y-%m-%dT%H:%M").astimezone(datetime.timezone.utc)
+            r = dict({"type": "user", "uuid": uid or "u-" + local + str(src), "promptSource": src, "entrypoint": "cli",
+                      "origin": {"kind": kind}, "timestamp": ts.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                      "message": {"role": "user", "content": text}}, **kw)
+            return json.dumps(r, ensure_ascii=False) + "\n"
+        kit_text = "New work in your inbox (L0042): re-run the scan and report"
+        with open(hw / "state" / "kit-sent.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": "2026-12-23T21:29:00", "name": "study",
+                                 "head": re.sub(r"\s+", "", kit_text)[:200]}) + "\n")
+        pdir = cdir / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(hw / "managers" / "study"))
+        pdir.mkdir(parents=True, exist_ok=True)
+        owt = pdir / "sess-own.jsonl"
+        owt.write_text(rec("2026-12-23T20:00", "old words copied from the earlier conversation")
+                       + rec("2026-12-23T21:30", kit_text)
+                       + rec("2026-12-23T21:31", "bot is in the server now")
+                       + rec("2026-12-23T21:32", "Another Claude session sent a message: hi", src=None, kind="peer", isMeta=True)
+                       + rec("2026-12-23T21:33", "也要回訊息", src="queued")
+                       + rec("2026-12-23T21:34", "Read the brief file", src="sdk", entrypoint="sdk-cli"), encoding="utf-8")
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T21:35"], env=envl)
+        check("owner words: what the user typed in a topic reaches the entry at the next tick (typed and queued)",
+              "owner words: 2 line(s) sent to the entry" in out and "study 12-23 21:31: 「bot is in the server now」" in out
+              and "「也要回訊息」" in out, out + err)
+        check("owner words: a prompt the kit typed there, another session, a scripted run and copied old records are not sent",
+              "re-run the scan" not in out and "Another Claude" not in out and "Read the brief" not in out
+              and "old words" not in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T21:37"], env=envl)
+        check("owner words: nothing new: nothing sent", "owner words" not in out, out + err)
+        with open(owt, "a", encoding="utf-8") as fh:
+            fh.write(rec("2026-12-23T21:38", "and post the result"))
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T21:39"], env=envl)
+        check("owner words: only the line added since the last tick is sent",
+              "owner words: 1 line(s)" in out and "and post the result" in out and "bot is in" not in out, out + err)
+        shutil.rmtree(pdir, ignore_errors=True)
+        # `session.py open NAME WORDS` for a running NAME started nothing and dropped the words
+        ag(("entry", "idle"), ("study", "busy"))
+        rc, out, err = run([S, "open", "study", "Owner 21:4x: the reboot stopped your runs"], env=envl)
+        check("open: words for a topic that is already running are pushed into it, not dropped",
+              rc == 0 and "words pushed into the running study" in out and "--model haiku" in out, out + err)
+        ag(("entry", "idle"))
+        ksf = hw / "state" / "kit-sent.jsonl"
+        n0 = len(ksf.read_text(encoding="utf-8").splitlines())
+        rc, out, err = run([S, "open", "work", "Owner 21:5x: start the essay"], env=envl)
+        ks = ksf.read_text(encoding="utf-8").splitlines()
+        check("open: a prompt the kit types into a session is listed in state/kit-sent.jsonl",
+              len(ks) == n0 + 1 and '"name": "work"' in ks[-1] and '"head": "Youaretheworksession' in ks[-1], out + err + ks[-1])
         (hw / "config.json").write_text(json.dumps(cfg1), encoding="utf-8")
         # a resumed or renamed conversation shows under a title of its own: it is still found by its folder,
         # and a resume names it again
@@ -2427,7 +2558,7 @@ def main():
               and "outside_resources" in cfg and "other_tools" not in cfg, cfg)
         check("config template: Basic level, history not read until the user says yes, modes", cfg.get("level") == "basic" and cfg.get("read_history") is False and cfg["modes"] == {
             "vault_guard": "ask", "read_whole": "deny", "requests_reinject": "warn",
-            "stop_evidence": "log", "vault_snapshot": "warn", "usage_warn": "off", "inbox_notice": "off",
+            "stop_evidence": "log", "report_notice": "warn", "vault_snapshot": "warn", "usage_warn": "off", "inbox_notice": "off",
             "level_notice": "warn", "learn_notice": "warn"}, cfg)
         home2 = tmp / "home2"
         (home2 / "managers" / "study").mkdir(parents=True)
