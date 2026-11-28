@@ -1559,6 +1559,45 @@ def main():
         rc, out, err = run([A, "--tick", "--now", "2026-12-23T12:40"], env=envl)
         check("nudge: a busy topic is not pushed", "nudged study" not in out, out + err)
         ib.write_text("- [x] L0012 | 2026-12-23T08:40 | fix the scan\n", encoding="utf-8")
+        # 11-28 19:12 -> 11-29 01:0x: four topics waited for a place for hours with requests in their inboxes; the
+        # tick only logged CAP lines and the user found it. The tick tells the entry (L1001).
+        cfg1 = json.loads((hw / "config.json").read_text(encoding="utf-8"))
+        (hw / "config.json").write_text(json.dumps(dict(cfg1, max_sessions=1)), encoding="utf-8")
+        sf = hw / "state" / "stuck.json"
+        gi = hw / "inbox" / "gamma.md"
+        gi.write_text("- [ ] L0013 | 2026-12-23T13:00 | rewrite the essay\n", encoding="utf-8")
+        ag(("entry", "idle"), ("study", "busy"))
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T13:40"], env=envl)
+        check("stuck: a line 40 minutes old is not reported yet", "stuck:" not in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T14:05"], env=envl)
+        check("stuck: a topic kept out by the cap for over an hour is told to the entry once, with the reason",
+              "stuck: 1 topic(s) told to the entry" in out and "gamma is not running" in out
+              and "no place: 1 of 1 places taken" in out and "Running now (1 of 1 places): study (busy)" in out
+              and "gamma" in sf.read_text(encoding="utf-8"), out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T15:30"], env=envl)
+        check("stuck: the same topic is not told again within two hours", "stuck:" not in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T16:10"], env=envl)
+        check("stuck: still stuck two hours later: told again", "stuck: 1 topic(s)" in out, out + err)
+        gi.write_text("- [x] L0013 | 2026-12-23T13:00 | rewrite the essay\n", encoding="utf-8")
+        sf.unlink()
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T19:00"], env=envl)
+        check("stuck: every line ticked: nothing told", "stuck:" not in out, out + err)
+        ib.write_text("- [ ] L0014 | 2026-12-23T17:00 | fix the scan again\n", encoding="utf-8")
+        tr = cdir / "projects" / "p" / "sess-study.jsonl"
+        tr.write_text("{}\n", encoding="utf-8")
+        t0 = datetime.datetime(2026, 12, 23, 17, 30).timestamp()
+        os.utime(tr, (t0, t0))
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T19:00"], env=envl)
+        check("stuck: a running topic with an old line whose transcript has not moved for 90 min is told",
+              "study runs (busy) but has not written for 90 min" in out, out + err)
+        sf.unlink()
+        t1 = datetime.datetime(2026, 12, 23, 18, 50).timestamp()
+        os.utime(tr, (t1, t1))
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T19:00"], env=envl)
+        check("stuck: a running topic that wrote 10 minutes ago is left alone", "stuck:" not in out, out + err)
+        ib.write_text("- [x] L0014 | 2026-12-23T17:00 | fix the scan again\n", encoding="utf-8")
+        tr.unlink()
+        (hw / "config.json").write_text(json.dumps(cfg1), encoding="utf-8")
         # a resumed or renamed conversation shows under a title of its own: it is still found by its folder,
         # and a resume names it again
         agents.write_text(json.dumps([{"pid": 7, "id": "idr", "name": "junior-group-payment-check", "status": "busy",

@@ -254,6 +254,109 @@ def drain(now):
             break  # full: one CAP line per tick, not one per waiting session
 
 
+def stuck_file():
+    return send.home() / "state" / "stuck.json"
+
+
+def _inbox_times(name):
+    """[(time, line)] of NAME's unticked inbox lines that carry a time ('- [ ] L0012 | 2026-12-23T08:40 | ...')."""
+    try:
+        text = (send.home() / "inbox" / (name + ".md")).read_text(encoding="utf-8")
+    except Exception:
+        return []
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"- \[ \][^|]*\|\s*(\d{4}-\d\d-\d\dT\d\d:\d\d)", line)
+        if m:
+            try:
+                out.append((datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M"), line))
+            except ValueError:
+                pass
+    return out
+
+
+def stuck(now):
+    """Tell the entry, without being asked, when topic work is stuck: (1) a topic not running while an unticked
+    inbox line of it is older than stuck_min (60): no place under the cap, a wake limit, a start that failed;
+    (2) a running topic with such a line whose transcript has not moved for stuck_min. One notice per topic per
+    stuck_repeat_hours (2). Only files and `claude agents` are read; Claude is called (one courier push) only
+    when something is stuck. On 2026-11-28 kiki, career, course-3ir and course-animal waited from 19:12-22:09
+    to past 01:00 with requests in their inboxes while six topics held every place; the tick wrote a CAP line
+    every two minutes and the user found it himself."""
+    c = session.cfg()
+    if c.get("routing") != "live" and not session.dry():
+        return ""
+    managers = send.home() / "managers"
+    if not managers.is_dir():
+        return ""
+    limit = float(c.get("stuck_min", 60))
+    old = {}
+    for d in sorted(managers.iterdir()):
+        if not d.is_dir() or d.name == "entry":
+            continue
+        times = [t for t, _ in _inbox_times(d.name)]
+        aged = [t for t in times if (now - t).total_seconds() / 60 >= limit]
+        if aged:
+            old[d.name] = (min(aged), len(times))
+    if not old:
+        return ""  # nothing old waits: no claude call at all
+    try:
+        st = json.loads(stuck_file().read_text(encoding="utf-8"))
+    except Exception:
+        st = {}
+    repeat = float(c.get("stuck_repeat_hours", 2)) * 3600
+    old = {n: v for n, v in old.items() if now.timestamp() - float(st.get(n, 0) or 0) >= repeat}
+    if not old:
+        return ""
+    rows = session.running()
+    cap = int(c.get("max_sessions", 2))
+    others = [r for r in rows if r["name"] != "entry"]
+    hot = session.hot_all(now)
+    import handover
+    notes, told = [], []
+    for name, (first, n) in sorted(old.items()):
+        mins = int((now - first).total_seconds() // 60)
+        r = session.find(name, rows)
+        if r:
+            src = handover.transcript(r.get("sessionId"))
+            quiet = (now.timestamp() - src.stat().st_mtime) / 60 if src else None
+            if quiet is None or quiet < limit:
+                continue  # running and writing: it works, perhaps on something else first
+            notes.append("%s runs (%s) but has not written for %d min; %d unticked inbox line(s), the oldest from %s (%d min)"
+                         % (name, r.get("status") or "?", quiet, n, first.strftime("%m-%d %H:%M"), mins))
+        else:
+            ok, why, _ = session.wake_ok(name, c, now)
+            if not ok:
+                reason = why
+            elif len(others) >= cap:
+                reason = "no place: %d of %d places taken" % (len(others), cap)
+            else:
+                reason = "not started although a place is free (the start failed or is held)"
+            notes.append("%s is not running: %d unticked inbox line(s), the oldest from %s (%d min); %s"
+                         % (name, n, first.strftime("%m-%d %H:%M"), mins, reason))
+        told.append(name)
+    if not notes:
+        return ""
+    running = ", ".join("%s (%s%s)" % (r["name"], r.get("status") or "?", ", hot" if r["name"] in hot else "")
+                        for r in others) or "none"
+    text = ("Stuck work found by the alarm tick (nobody asked for it). Act now, do not wait for the user: make room "
+            "(hand over or stop a running topic that can wait), mark the waiting topic hot (session.py hot <name>) "
+            "so it gets the next place, open it, or tell the user only what they must do.\n- " + "\n- ".join(notes)
+            + "\nRunning now (%d of %d places): %s" % (len(others), cap, running))
+    if not (session.find("entry", rows) or session.dry()):
+        return ""  # keep_entry starts the entry; the next tick tells it
+    if not session.push("entry", text):
+        return ""
+    for name in told:
+        st[name] = int(now.timestamp())
+    try:
+        stuck_file().parent.mkdir(parents=True, exist_ok=True)
+        stuck_file().write_text(json.dumps(st, indent=1), encoding="utf-8")
+    except Exception:
+        pass
+    return text
+
+
 def keep_entry(now):
     """config.json "keep_entry": true (live routing): the entry is the conversation the user talks to, also
     from another device, and the supervisor may stop an idle one (low memory, a restart of the computer).
@@ -387,6 +490,9 @@ def tick(now):
         for line in session.dedupe():
             print("DUPLICATE: " + line)
     drain(now)
+    jam = stuck(now)
+    if jam:
+        print("stuck: %d topic(s) told to the entry:\n  " % jam.count("\n- ") + jam.replace("\n", "\n  "))
     told = report(now)
     if told:
         print("report: %d line(s) sent to the entry" % told.count("\n- "))
