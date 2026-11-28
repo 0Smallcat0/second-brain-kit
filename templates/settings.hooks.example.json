@@ -113,6 +113,17 @@
             "onFailure": "continue"
           }
         ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" ask_guard.py",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
       }
     ],
     "PostToolUse": [

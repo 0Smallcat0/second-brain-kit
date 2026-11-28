@@ -1005,6 +1005,29 @@ def v8_tests(tmp, cfg):
           "to another session's message counts (the user reads every entry reply)",
           not o1.strip() and "這個合理嗎" not in o1 and '"block"' in lang([user("這個合理嗎?"), said(eng)], rh / "entry") and not o2.strip() and not o3.strip() and '"block"' in o4 and not o5.strip() and not o6.strip(),
           [o1[:60], o2, o3, o4[:60], o5, o6])
+    # ask_guard (11-28: the entry's dialog at 03:03 held it until 14:17 while ~40 reports waited)
+    at = base / "ask.jsonl"
+
+    def stamp(rec, minutes_ago):
+        t = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes_ago)
+        return dict(rec, timestamp=t.isoformat().replace("+00:00", "Z"))
+
+    def ask(recs, bg="1"):
+        jl(at, recs)
+        rc, out, _ = run([H / "ask_guard.py"], {"tool_name": "AskUserQuestion", "transcript_path": str(at), "session_id": "s1"},
+                         dict(envr, SBK_BACKGROUND=bg))
+        return out
+    answer = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "q1",
+                                                                       "content": "The user answered: 同意"}]}}
+    a1 = ask([stamp(user("幫我看這個"), 60)])
+    a2 = ask([stamp(user("幫我看這個"), 2)])
+    a3 = ask([stamp(user("Scheduled start: your inbox has 1 unticked line(s)."), 1)])
+    a4 = ask([stamp(user("幫我看這個"), 300), stamp(answer, 3)])
+    a5 = ask([stamp(user("幫我看這個"), 60)], bg="0")
+    check("ask_guard: in a background conversation a question dialog is refused when the user last typed 60 min ago or only the kit wrote; "
+          "allowed 2 min after he typed, 3 min after he answered a dialog, and in a window conversation",
+          '"deny"' in a1 and "plain text" in a1 and not a2.strip() and '"deny"' in a3 and not a4.strip() and not a5.strip(),
+          [a1[:80], a2, a3[:80], a4, a5])
     ve = base / "vault-en"
     en_names = nj["en"]
     (ve / en_names["sys_dir"] / en_names["ai_dir"]).mkdir(parents=True)
