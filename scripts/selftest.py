@@ -1964,6 +1964,19 @@ def main():
         rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
         check("session open: without a lock it starts, and leaves no lock behind",
               "--bg" in out and not lk.exists(), out + err)
+        # 11-28 15:26: the entry's open and the tick 10 s later each started ai-detect (`claude agents` lagged)
+        envk = dict(envm, SBK_MARK_STARTS="1")
+        stf = hb / "state" / "opening" / "work.started"
+        if stf.exists():
+            stf.unlink()
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envk)
+        rc2, out2, err2 = run([KIT / "entry" / "session.py", "open", "work", "again"], env=envk)
+        check("session open: a second open 0-180 s after a start (not listed yet) does not start the topic again",
+              "--bg" in out and stf.exists() and "--bg" not in out2 and re.search(r"started \d+ s ago by another call", out2), out + out2 + err2)
+        stf.write_text(str(time.time() - 400), encoding="utf-8")
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envk)
+        check("session open: a start older than open_recent_sec does not hold a new one back", "--bg" in out, out + err)
+        stf.unlink()
         (hb / "config.json").write_text(json.dumps(cfg_b), encoding="utf-8")
         check("session settings: by default only cross-session messages are accepted and the mode is dontAsk",
               "--permission-mode dontAsk" in out and "crossSessionInbound" in out

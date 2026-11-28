@@ -808,6 +808,8 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
     if name in _OPENED:
         print("running: %s (started a moment ago)" % name)
         return 0
+    if not fresh and _recent_start(name, c):
+        return 0
     others = [r for r in rows if r["name"] != "entry"]
     pending = sorted(n for n in _OPENED if n != "entry" and not find(n, rows))
     cap = int(c.get("max_sessions", 2))
@@ -852,7 +854,43 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
         if find(name, now_rows):
             print("running: %s %s (opened by another call a moment ago)" % (name, find(name, now_rows)["id"]))
             return 0
-        return _launch(name, c, d, first, text, fresh, allrows)
+        if not fresh and _recent_start(name, c):
+            return 0
+        rc = _launch(name, c, d, first, text, fresh, allrows)
+        if rc == 0 and name in _OPENED:
+            _mark_started(name)
+        return rc
+
+
+def _started_file(name):
+    return send.home() / "state" / "opening" / (name + ".started")
+
+
+def _mark_started(name):
+    if dry() and os.environ.get("SBK_MARK_STARTS") != "1":
+        return  # dry runs (the selftest) open the same topic many times in a row
+    try:
+        f = _started_file(name)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(str(time.time()), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _recent_start(name, c):
+    """True (and says so) if another call started NAME less than config "open_recent_sec" (180) ago.
+    `claude agents` lists a conversation only some seconds after `claude --bg` returns, and the start lock
+    is gone by then: on 2026-11-28 15:26 the entry's `session.py open ai-detect` (07:26:51Z) and the alarm
+    tick (07:27:01Z) each started one, two live conversations on one topic for 3 minutes."""
+    try:
+        age = time.time() - float(_started_file(name).read_text(encoding="utf-8").strip())
+        limit = float(c.get("open_recent_sec", 180))
+    except (OSError, ValueError, TypeError):
+        return False
+    if 0 <= age < limit:
+        print("running: %s (started %d s ago by another call; `claude agents` lists it a little later)" % (name, age))
+        return True
+    return False
 
 
 @contextlib.contextmanager
