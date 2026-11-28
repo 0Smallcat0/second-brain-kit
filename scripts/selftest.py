@@ -1597,6 +1597,25 @@ def main():
         check("stuck: a running topic that wrote 10 minutes ago is left alone", "stuck:" not in out, out + err)
         ib.write_text("- [x] L0014 | 2026-12-23T17:00 | fix the scan again\n", encoding="utf-8")
         tr.unlink()
+        # a check of this computer's own (11-29: Chrome) prints 'key<TAB>text'; the tick tells the entry, once per key
+        (hw / "local").mkdir(exist_ok=True)
+        lc = hw / "local" / "tick_check.py"
+        lc.write_text("print('chrome:tab:Colab\\tChrome tab Colab of study waits on a dialog')\nprint('no tab here')\n",
+                      encoding="utf-8")
+        sf.unlink(missing_ok=True)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T20:00"], env=envl)
+        check("local check: a line local/tick_check.py prints reaches the entry with no inbox line waiting",
+              "stuck: 1 topic(s) told to the entry" in out and "Chrome tab Colab of study waits on a dialog" in out
+              and "no tab here" not in out and "chrome:tab:Colab" in sf.read_text(encoding="utf-8"), out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T20:30"], env=envl)
+        check("local check: the same key is not told again within two hours", "stuck:" not in out, out + err)
+        lc.write_text("import sys\nprint('x:y\\tsomething')\nsys.exit(1)\n", encoding="utf-8")
+        sf.unlink(missing_ok=True)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T21:00"], env=envl)
+        check("local check: a check that prints nothing usable or fails adds nothing and the tick goes on",
+              "stuck:" not in out and rc == 0, out + err)
+        lc.unlink()
+        sf.unlink(missing_ok=True)
         (hw / "config.json").write_text(json.dumps(cfg1), encoding="utf-8")
         # a resumed or renamed conversation shows under a title of its own: it is still found by its folder,
         # and a resume names it again

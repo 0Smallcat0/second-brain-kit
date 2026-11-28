@@ -275,14 +275,37 @@ def _inbox_times(name):
     return out
 
 
+def local_checks(now):
+    """Optional <SBK_HOME>/local/tick_check.py: checks of this computer's own (a browser, a disk) that the kit cannot
+    know. Each line it prints is one problem, 'key<TAB>text'; the key names the thing (one notice per key per
+    stuck_repeat_hours). Missing, failing or slower than 90 s: nothing."""
+    p = send.home() / "local" / "tick_check.py"
+    if not p.is_file():
+        return []
+    try:
+        r = subprocess.run([sys.executable, "-X", "utf8", str(p), "--now", now.strftime("%Y-%m-%dT%H:%M")],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+                           stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception:
+        return []
+    if r.returncode != 0:
+        return []
+    out = []
+    for line in (r.stdout or "").splitlines():
+        key, tab, text = line.partition("\t")
+        if tab and key.strip() and text.strip():
+            out.append((key.strip()[:120], text.strip()[:600]))
+    return out
+
+
 def stuck(now):
-    """Tell the entry, without being asked, when topic work is stuck: (1) a topic not running while an unticked
-    inbox line of it is older than stuck_min (60): no place under the cap, a wake limit, a start that failed;
-    (2) a running topic with such a line whose transcript has not moved for stuck_min. One notice per topic per
-    stuck_repeat_hours (2). Only files and `claude agents` are read; Claude is called (one courier push) only
-    when something is stuck. On 2026-11-28 kiki, career, course-3ir and course-animal waited from 19:12-22:09
-    to past 01:00 with requests in their inboxes while six topics held every place; the tick wrote a CAP line
-    every two minutes and the user found it himself."""
+    """Tell the entry, without being asked, when work is stuck: (1) a topic not running while an unticked inbox
+    line of it is older than stuck_min (60): no place under the cap, a wake limit, a start that failed; (2) a
+    running topic with such a line whose transcript has not moved for stuck_min; (3) what local/tick_check.py
+    reports (local_checks). One notice per topic or key per stuck_repeat_hours (2). Only files and `claude agents`
+    are read; Claude is called (one courier push) only when something is stuck. On 2026-11-28 kiki, career,
+    course-3ir and course-animal waited from 19:12-22:09 to past 01:00 with requests in their inboxes while six
+    topics held every place; the tick wrote a CAP line every two minutes and the user found it himself."""
     c = session.cfg()
     if c.get("routing") != "live" and not session.dry():
         return ""
@@ -298,15 +321,21 @@ def stuck(now):
         aged = [t for t in times if (now - t).total_seconds() / 60 >= limit]
         if aged:
             old[d.name] = (min(aged), len(times))
-    if not old:
+    extra = local_checks(now)
+    if not old and not extra:
         return ""  # nothing old waits: no claude call at all
     try:
         st = json.loads(stuck_file().read_text(encoding="utf-8"))
     except Exception:
         st = {}
     repeat = float(c.get("stuck_repeat_hours", 2)) * 3600
-    old = {n: v for n, v in old.items() if now.timestamp() - float(st.get(n, 0) or 0) >= repeat}
-    if not old:
+
+    def due(key):
+        return now.timestamp() - float(st.get(key, 0) or 0) >= repeat
+
+    old = {n: v for n, v in old.items() if due(n)}
+    extra = [(k, t) for k, t in extra if due(k)]
+    if not old and not extra:
         return ""
     rows = session.running()
     cap = int(c.get("max_sessions", 2))
@@ -335,6 +364,9 @@ def stuck(now):
             notes.append("%s is not running: %d unticked inbox line(s), the oldest from %s (%d min); %s"
                          % (name, n, first.strftime("%m-%d %H:%M"), mins, reason))
         told.append(name)
+    for key, text in extra:
+        notes.append(text)
+        told.append(key)
     if not notes:
         return ""
     running = ", ".join("%s (%s%s)" % (r["name"], r.get("status") or "?", ", hot" if r["name"] in hot else "")
