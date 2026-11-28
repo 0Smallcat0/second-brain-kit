@@ -1486,6 +1486,32 @@ def main():
               and "also waiting for room: gamma" in out, out + err)
         for n in ("alpha", "beta", "gamma"):
             (hw / "inbox" / (n + ".md")).write_text("- [x] L0010 | x | go\n", encoding="utf-8")
+        # 11-28 career: a running idle topic with a line send.py wrote (no push) sat idle for an hour
+        ag(("study", "idle"), ("maintenance", "busy"))
+        ib = hw / "inbox" / "study.md"
+        ib.write_text("- [ ] L0012 | 2026-12-23T08:40 | fix the scan\n", encoding="utf-8")
+        nf = hw / "state" / "nudged.json"
+        if nf.exists():
+            nf.unlink()
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T09:10"], env=envl)
+        check("nudge: a line written a moment ago is left for the session (no push yet)",
+              "nudged study" not in out and "claude --bg" not in out, out + err)
+        old = time.time() - 600
+        os.utime(ib, (old, old))
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T09:12"], env=envl)
+        check("nudge: an idle running topic with an unticked line 10 minutes old gets one push, not a second start",
+              "nudged study (idle, 1 unticked" in out and "claude --bg" not in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T09:14"], env=envl)
+        check("nudge: the same line is not pushed again on the next tick", "nudged study" not in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T10:20"], env=envl)
+        rc2, out2, err2 = run([A, "--tick", "--now", "2026-12-23T12:30"], env=envl)
+        check("nudge: one reminder an hour later, then none for that line",
+              "nudged study" in out and "nudged study" not in out2, out + out2 + err + err2)
+        ag(("study", "busy"))
+        nf.unlink()
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T12:40"], env=envl)
+        check("nudge: a busy topic is not pushed", "nudged study" not in out, out + err)
+        ib.write_text("- [x] L0012 | 2026-12-23T08:40 | fix the scan\n", encoding="utf-8")
         # a resumed or renamed conversation shows under a title of its own: it is still found by its folder,
         # and a resume names it again
         agents.write_text(json.dumps([{"pid": 7, "id": "idr", "name": "junior-group-payment-check", "status": "busy",

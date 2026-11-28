@@ -182,6 +182,46 @@ def fire(row, late=False, now=None):
     return "inbox of %s: %s" % (row["to"], session.deliver(row["to"], tag, "ALARM", scheduled=True, now=now))
 
 
+def nudge(name, c, now):
+    """A running session that sits idle with unticked inbox lines gets one note to take them (send.py
+    writes only the inbox line; drain() skipped every running session, so career sat idle 14:27-15:2x
+    on 11-28 with L0950/L0957 waiting). Only after the newest line is "nudge_idle_min" (default 5)
+    minutes old, and at most twice per newest line, the second time an hour after the first."""
+    inbox = send.home() / "inbox" / (name + ".md")
+    try:
+        lines = [l for l in inbox.read_text(encoding="utf-8").splitlines() if l.startswith("- [ ]")]
+        age = (time.time() - inbox.stat().st_mtime) / 60
+    except Exception:
+        return
+    if not lines or age < float(c.get("nudge_idle_min", 5)):
+        return
+    sf = send.home() / "state" / "nudged.json"
+    try:
+        st = json.loads(sf.read_text(encoding="utf-8"))
+    except Exception:
+        st = {}
+    rec = st.get(name) or {}
+    last = lines[-1]
+    if rec.get("line") == last:
+        try:
+            gap = (now - datetime.datetime.strptime(rec.get("at", ""), "%Y-%m-%dT%H:%M")).total_seconds() / 60
+        except Exception:
+            gap = 1e9
+        if rec.get("n", 0) >= 2 or gap < 60:
+            return
+        n = rec.get("n", 0) + 1
+    else:
+        n = 1
+    note = ("Your inbox has %d unticked line(s), the newest from %s; you are idle. Take them into task.md now, "
+            "tick each, and work them." % (len(lines), (last.split("|")[1].strip() if last.count("|") >= 2 else "?")))
+    ok = session.push(name, note)
+    print(("nudged %s (idle, %d unticked line(s))" if ok else "nudge failed for %s (idle, %d unticked line(s))") % (name, len(lines)))
+    if ok:
+        st[name] = {"line": last, "at": now.strftime("%Y-%m-%dT%H:%M"), "n": n}
+        sf.parent.mkdir(parents=True, exist_ok=True)
+        sf.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def drain(now):
     """Live routing: a session with unticked inbox lines that is not running is started (within limits)."""
     c = session.cfg()
@@ -195,7 +235,10 @@ def drain(now):
         return  # nothing waits: no claude call, no quota
     rows = session.running()
     for i, name in enumerate(waiting):
-        if session.find(name, rows):
+        r = session.find(name, rows)
+        if r:
+            if r.get("status") == "idle":
+                nudge(name, c, now)
             continue
         ok, why, st = session.wake_ok(name, c, now)
         if not ok:
