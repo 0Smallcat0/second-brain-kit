@@ -24,7 +24,10 @@ Results: RENEWED, BUSY (it is working; try later), NO-HANDOVER (task.md did not 
 old session is kept), NOT-RUNNING.
 Size = the input of the session's last reply (input + cache read + cache creation + output tokens).
 config.json: "handover_tokens" (default 150000), "handover_wait_min" (default 15, `run` only), "handover_per_tick"
-(default 1: replacements per tick).
+(default 1: replacements per tick), "handover_min_age_min" (default 60: a session whose process started less than
+this ago is not asked for its hand-over; a fresh one reads its task.md and files and works, and was renewed again
+13-20 minutes after its start, grad-tw three times in 40 minutes on 2026-11-28; above the threshold before that,
+Claude Code's own compaction keeps it going without a stop).
 A stopped conversation counts too (the supervisor stops a finished session's process after about an
 hour): it is woken with the hand-over request as its message, then replaced as above.
 Sessions in a window (the Basic main conversation, an entry the user typed into) cannot be replaced
@@ -189,6 +192,23 @@ def words(path, out, replies=20):
 
 def threshold():
     return int(session.cfg().get("handover_tokens", 150000))
+
+
+def age_min(r, now=None):
+    """Minutes since the session's process started (claude agents startedAt, ms); None when unknown."""
+    try:
+        started = float(r.get("startedAt") or 0)
+    except (TypeError, ValueError):
+        return None
+    if started <= 0:
+        return None
+    started = started / 1000 if started > 1e11 else started
+    return ((now or time.time()) - started) / 60
+
+
+def too_young(r, now=None):
+    a = age_min(r, now)
+    return a is not None and a < float(session.cfg().get("handover_min_age_min", 60))
 
 
 def latest(name, rows):
@@ -383,6 +403,9 @@ def flag_large(flags, rows, now):
         n = tail_tokens(src) if src else 0
         if n < limit:
             continue
+        if too_young(r, now):
+            out.append("%s: %dk tokens, started %d min ago, not asked yet" % (name, n // 1000, age_min(r, now)))
+            continue
         flags[name] = {"ts": now, "session": r["sessionId"] or "", "by": "tick"}
         write_due(flags)
         pushed = session.dry() or session.push(name, HAND)
@@ -409,6 +432,9 @@ def check_all():
         n = size_of(src) if src else 0
         if n < limit:
             out.append("%s %dk (under %dk)" % (r["name"], n // 1000, limit // 1000))
+            continue
+        if r["alive"] and too_young(r):
+            out.append("%s %dk, started %d min ago, not asked yet" % (r["name"], n // 1000, age_min(r)))
             continue
         out.append(ask(r["name"], r))
     return "; ".join(out) if out else "no background sessions"

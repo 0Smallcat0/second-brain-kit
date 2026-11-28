@@ -707,8 +707,37 @@ def start_line():
     return lines[0].strip()[:300] if r.returncode == 0 and lines else ""
 
 
+def _handover_flagged(c):
+    """Sessions flagged for their hand-over less than config handover_hold_min (default 60) minutes ago."""
+    try:
+        d = json.loads((send.home() / "state" / "handover_due.json").read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    limit = float(c.get("handover_hold_min", 60)) * 60
+    out = set()
+    for n, rec in (d.items() if isinstance(d, dict) else []):
+        try:
+            ts = float((rec or {}).get("ts", 0))
+        except (TypeError, ValueError, AttributeError):
+            ts = 0
+        if time.time() - ts < limit:
+            out.add(n)
+    return out
+
+
+def requested(name):
+    """Unticked inbox lines that are requests from the entry (not ALARM rows)."""
+    try:
+        text = (send.home() / "inbox" / (name + ".md")).read_text(encoding="utf-8")
+    except Exception:
+        return 0
+    return sum(1 for l in text.splitlines() if l.startswith("- [ ]") and not l.startswith("- [ ] ALARM"))
+
+
 def wake_ok(name, c, now):
-    """--scheduled only: per-day cap and minimum gap per session, both from config wake_limits."""
+    """--scheduled only: per-day cap and minimum gap per session, both from config wake_limits. The limits are for
+    scheduled work: a request from the entry waiting in the inbox is not held by them (kiki, career, course-3ir and
+    course-animal waited for midnight at 23:32 on 2026-11-28 with the user's requests in their inboxes)."""
     lim = c.get("wake_limits") if isinstance(c.get("wake_limits"), dict) else {}
     per_day = int(lim.get("per_day", 4))
     gap = datetime.timedelta(minutes=int(lim.get("min_gap_min", 120)))
@@ -718,6 +747,8 @@ def wake_ok(name, c, now):
         st = {"day": day, "count": 0, "last": st.get("last", {})}
     if name in hot_all(now):
         return True, "", st  # urgent: a limit must not hold it, and while it waits it keeps the last place
+    if requested(name):
+        return True, "", st
     if st["count"] >= per_day:
         return False, "daily limit %d reached" % per_day, st
     last = st.get("last", {}).get(name)
@@ -825,8 +856,12 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
             return 3
     if name != "entry" and not replace_ok and len(others) + len(pending) >= cap:
         # least important first, then oldest; a hot topic is never stopped for one that is not hot
+        # a session waiting for its hand-over keeps its place: it is idle only because it was told to write the
+        # hand-over and stop; the tick stopped grad-tw for otto (23:07) and for portfolio (23:32) on 2026-11-28 and
+        # it stayed off until the next tick or the entry opened it, while the user waited for its PDF
         idle = sorted((r for r in others if r["status"] == "idle" and not unticked(r["name"])
-                       and r["name"] not in _OPENED and not (r["name"] in hot and name not in hot)),
+                       and r["name"] not in _OPENED and not (r["name"] in hot and name not in hot)
+                       and r["name"] not in _handover_flagged(c)),
                       key=lambda r: (rank(r["name"], hot), r["startedAt"]))
         # stop as many idle ones as it takes to get under the cap, not one per start: after the cap was
         # lowered (6 -> 4, 2026-11-27) one-for-one swaps kept 7-9 running for good on a PC short of RAM

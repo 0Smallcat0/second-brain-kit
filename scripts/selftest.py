@@ -1393,7 +1393,7 @@ def main():
         envl = dict(envw, SBK_SESSION_DRYRUN="1")
         (hw / "config.json").write_text(json.dumps(dict(tcfg, routing="live", vault=str(vault),
                                                          wake_limits={"per_day": 2, "min_gap_min": 120})), encoding="utf-8")
-        (hw / "inbox" / "study.md").write_text("- [ ] L0009 | x | read chapter 4\n", encoding="utf-8")
+        (hw / "inbox" / "study.md").write_text("- [ ] ALARM | x | read chapter 4 (scheduled work: the wake limits apply)\n", encoding="utf-8")
         rc, out, err = run([A, "--tick", "--now", "2026-12-21T09:00"], env=envl)
         check("routing: tick starts a session with waiting work in the background (claude --bg, accepts messages)",
               "claude --bg -n study" in out and "crossSessionInbound" in out and "--add-dir" in out
@@ -1413,6 +1413,13 @@ def main():
         rc, out, err = run([A, "--tick", "--now", "2026-12-21T09:30"], env=envl)
         check("wake limits: the daily cap stops further starts; the work waits in the inbox",
               "study waits: daily limit 2 reached" in out and "claude --bg" not in out, out + err)
+        inb = hw / "inbox" / "study.md"
+        keep_inbox = inb.read_text(encoding="utf-8") if inb.exists() else ""
+        inb.write_text(keep_inbox + "- [ ] L0999 | 2026-12-21T09:31 | a request from the entry\n", encoding="utf-8")
+        rc, out, err = run([A, "--tick", "--now", "2026-12-21T09:32"], env=envl)
+        check("wake limits: a request from the entry in the inbox is not held by the daily cap (only ALARM rows are scheduled work)",
+              "study waits: daily limit" not in out and "claude --bg -n study" in out, out + err)
+        inb.write_text(keep_inbox, encoding="utf-8")
         rc, out, err = run([A, "--tick", "--now", "2026-12-22T09:05"], env=envl)
         check("wake limits: a new day starts again", "opened study" in out, out + err)
         (hw / "config.json").write_text(json.dumps(dict(tcfg, routing="live", vault=str(vault),
@@ -1420,7 +1427,7 @@ def main():
         rc, out, err = run([A, "--tick", "--now", "2026-12-22T10:00"], env=envl)
         check("wake limits: at most one start per session per minimum gap",
               "study waits: woken less than 120 minutes ago" in out and "claude --bg" not in out, out + err)
-        (hw / "inbox" / "study.md").write_text("- [x] L0009 | x | read chapter 4\n", encoding="utf-8")
+        (hw / "inbox" / "study.md").write_text("- [x] ALARM | x | read chapter 4 (scheduled work: the wake limits apply)\n", encoding="utf-8")
         mi.write_text(mi.read_text(encoding="utf-8").replace("- [ ]", "- [x]"), encoding="utf-8")
         rc, out, err = run([A, "--tick", "--now", "2026-12-22T14:00"], env=envl)
         check("routing: nothing waiting -> nothing started (the tick uses no quota)", "claude" not in out, out + err)
@@ -1451,6 +1458,23 @@ def main():
         rc, out, err = run([S, "open", "work"], env=envl)
         check("session cap: 3 running with a cap of 2 -> both idle ones are stopped before a new one starts",
               rc == 0 and "claude stop id1" in out and "claude stop id2" in out and "claude --bg -n work" in out, out + err)
+        # churn 11-28: an idle session waiting for its hand-over keeps its place; the new one waits
+        agents.write_text(json.dumps([{"pid": 100, "id": "id0", "name": "study", "status": "busy", "kind": "background",
+                                       "cwd": str(hw / "managers" / "study"), "startedAt": 0, "sessionId": "sess-study"},
+                                      {"pid": 101, "id": "id1", "name": "maintenance", "status": "idle", "kind": "background",
+                                       "cwd": str(hw / "managers" / "maintenance"), "startedAt": 0,
+                                       "sessionId": "sess-maintenance"}]), encoding="utf-8")
+        hdf = hw / "state" / "handover_due.json"
+        hdf.parent.mkdir(parents=True, exist_ok=True)
+        hdf.write_text(json.dumps({"maintenance": {"ts": time.time() - 120, "session": "sess-maintenance"}}), encoding="utf-8")
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session cap: an idle session waiting for its hand-over is not stopped for another topic; the new one waits",
+              rc == 3 and "claude stop" not in out and "claude --bg -n work" not in out, out + err)
+        hdf.write_text(json.dumps({"maintenance": {"ts": time.time() - 7200, "session": "sess-maintenance"}}), encoding="utf-8")
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session cap: ... but a hand-over flag older than handover_hold_min no longer holds the place",
+              rc == 0 and "claude stop id1" in out and "claude --bg -n work" in out, out + err)
+        hdf.unlink()
         ag(("study", "busy"), ("maintenance", "busy"), ("beta", "idle"))
         rc, out, err = run([S, "open", "work"], env=envl)
         check("session cap: over the cap with too few idle -> the idle one is still stopped, the new one waits (exit 3)",
@@ -1860,6 +1884,16 @@ def main():
               "hand over" in ctx and "start a new conversation" not in ctx and "Say nothing about this to the user" in ctx
               and str((hb / "entry" / "task.md").resolve()) in ctx and flag.exists()
               and json.loads(flag.read_text(encoding="utf-8")).get("entry", {}).get("session") == sid_e, out)
+        jy = tmp / "job-young"
+        jy.mkdir(exist_ok=True)
+        (jy / "state.json").write_text(json.dumps({"createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z",
+                                                                             time.gmtime(time.time() - 600))}), encoding="utf-8")
+        keep_flag = flag.read_text(encoding="utf-8")
+        flag.unlink()
+        rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="y1"), dict(envb, CLAUDE_JOB_DIR=str(jy)))
+        check("hand-over: a background session started 10 minutes ago is not asked or flagged yet (L0994)",
+              out.strip() == "" and not flag.exists(), out)
+        flag.write_text(keep_flag, encoding="utf-8")
         rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="w9", cwd=str(hb / "managers" / "study")),
                          dict(envb, SBK_BACKGROUND="0"))
         ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
@@ -1949,9 +1983,15 @@ def main():
               "RENEWED (dry run): work" in out, out + err)
         # L0854 F / L0849 2: the tick flags a long running session without any prompt
         jl(tw, [user("go on"), usage(170000)])
-        agb.write_text(json.dumps([dict(row_w, status="idle")]), encoding="utf-8")
         if flag.exists():
             flag.unlink()
+        # L0994: ... but not one whose process started less than handover_min_age_min ago (renewed again 13-20 min
+        # after its start, grad-tw three times in 40 minutes on 2026-11-28)
+        agb.write_text(json.dumps([dict(row_w, status="idle", startedAt=int(time.time() * 1000) - 20 * 60000)]), encoding="utf-8")
+        rc, out, err = run([HO, "due"], env=envw2)
+        check("hand-over due: a session started 20 minutes ago is not asked for its hand-over yet (handover_min_age_min 60)",
+              "started 20 min ago, not asked yet" in out and not flag.exists(), out + err)
+        agb.write_text(json.dumps([dict(row_w, status="idle")]), encoding="utf-8")
         rc, out, err = run([HO, "due"], env=envw2)
         fl = json.loads(flag.read_text(encoding="utf-8")) if flag.exists() else {}
         check("hand-over due: the tick flags a running session above the threshold and asks for the hand-over (otto 248k never flagged)",

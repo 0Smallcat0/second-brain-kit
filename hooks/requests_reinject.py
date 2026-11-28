@@ -60,6 +60,20 @@ HAND_STATE = "handover.json"
 HAND_DAYS = 7
 
 
+def job_age_min():
+    """Minutes since this background job started (createdAt in CLAUDE_JOB_DIR/state.json); None when unknown."""
+    jd = os.environ.get("CLAUDE_JOB_DIR")
+    if not jd:
+        return None
+    try:
+        created = json.loads((Path(jd) / "state.json").read_text(encoding="utf-8")).get("createdAt") or ""
+        import datetime
+        t = datetime.datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+    return (time.time() - t) / 60
+
+
 def in_background():
     """True in a session Claude Code runs as a background job (it sets CLAUDE_JOB_DIR there);
     SBK_BACKGROUND=1 or 0 overrides (tests)."""
@@ -157,6 +171,12 @@ def handover_notice(data, sid):
     limit = int(config().get("handover_tokens", 150000))
     n = conversation_tokens(path)
     if n < limit:
+        return
+    age = job_age_min()
+    if in_background() and age is not None and age < float(config().get("handover_min_age_min", 60)):
+        # a fresh background session is not asked yet (entry/handover.py too_young: renewed 13-20 minutes after
+        # its start on 2026-11-28); compaction keeps it going until then
+        log("requests_reinject", "hand-over not asked: %d tokens, started %d min ago" % (n, age))
         return
     level = (n - limit) // STEP
     state = home() / "state" / "handover_notice.json"
