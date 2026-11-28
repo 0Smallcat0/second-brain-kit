@@ -24,7 +24,8 @@ line can be checked against what was really asked. In Full, a topic closes with 
 marks it verified after opening the evidence; only then does the user hear the result.
 Run from a topic's folder (<SBK_HOME>/managers/NAME), done and drop refuse an item dispatched to another
 topic: a topic handed one part of it (send.py OTHER "..." --ledger L0003) closed the whole item with the
-evidence of its part (11-29). The entry and the owning topic close it; reopen undoes a wrong close.
+evidence of its part (11-29). The entry and the owning topic close it; only the entry verifies; reopen
+undoes a wrong close (a topic may only reopen an item into itself).
 """
 import os
 import re
@@ -314,6 +315,8 @@ def cmd_close(status, args):
         head, items = load()
         it = find(items, ids[0])
         who, owner = caller(), it[1][len("dispatched:"):] if it[1].startswith("dispatched:") else None
+        if status == "verified" and who and who != "entry":
+            sys.exit("verify is the entry's step after it opened the evidence itself; %s closes with done" % who)
         if status in ("done", "dropped") and owner and who and who not in (owner, "entry"):
             sys.exit("%s belongs to %s (%s): you hold one part of it. Tick your inbox line, write your evidence in "
                      "your task.md and tell %s or the entry (send.py %s \"%s part done: <evidence>\"); only %s or "
@@ -338,6 +341,10 @@ def cmd_reopen(args):
         it = find(items, ids[0])
         if it[1] not in CLOSED:
             sys.exit("%s is not closed (%s)" % (it[0], it[1]))
+        who = caller()
+        if who and who != "entry" and (len(ids) != 2 or ids[1] != who):
+            sys.exit("only the entry reopens an item for another topic; %s may only take it back itself "
+                     "(reopen %s %s --evidence ...) or ask the entry" % (who, it[0], who))
         was = "%s: %s" % (it[1], it[4]) if it[4] else it[1]
         it[1] = ("dispatched:" + ids[1]) if len(ids) == 2 else "open"
         it[4] = clean("reopened %s: %s / was %s" % (now(), why, was))

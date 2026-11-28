@@ -33,7 +33,7 @@ from _common import (SHELL_TOOLS, add_context, assistant_blocks, emit, home, hum
                      mode, read_input)
 
 TODO_FILES = ("owner-todo.md", "todo-for-me.md")
-CLOSE = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))python[\w.]*\s+(?:[^\s;&|]+\s+){0,3}?[^\s;&|]*\bledger\.py\s+done\s+L\d+")
+CLOSE = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))(?:python[\w.]*|py)\s+(?:[^\s;&|]+\s+){0,3}?[^\s;&|]*\bledger\.py\s+done\s+L\d+")
 RUNNER = r"(?:python[\w.]*|py|node|sh|bash|pwsh|powershell(?:\.exe)?|-File)"
 OUT = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))" + RUNNER + r"\s+(?:[^\s;&|]+\s+){0,4}?[^\s;&|]*?\b(?:post|upload|submit|publish)[\w-]*\.(?:py|ps1|sh|js|mjs)\b"
                  r"|\bgh\s+(?:pr\s+(?:create|merge|comment|review)|issue\s+(?:create|comment)|release\s+create)\b"
@@ -42,7 +42,7 @@ OUT = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))" + RUNNER + r"\s+(?:[^\s;&|]+\s
 SEND = re.compile(r"(?i)\b(send|sends|submit|submits|post|posts|publish|publishes|upload|uploads)\b|"
                   r"送出|發布|發佈|發文|提交|上傳|傳送")
 AI_CHAT = re.compile(r"(?i)chatgpt\.com|chat\.openai|gemini\.google|aistudio\.google|notebooklm|claude\.ai|"
-                     r"grok\.com|perplexity|deepseek")
+                     r"grok\.com|perplexity|deepseek|github\.com/copilot")
 TAB_TEXT = re.compile(r'tabId:? (\d+): "(?:[^"\\]|\\.)*" \("([^"]+)"\)')
 TAB_JSON = re.compile(r'"tabId":(\d+),"title":"(?:[^"\\]|\\.)*","url":"([^"]+)"')
 CHROME = "mcp__claude-in-chrome__"
@@ -148,7 +148,9 @@ def learn_urls(rec, urls):
                                 urls[tid] = url
 
 
-SEND_PY = re.compile(r"\bsend\.py\s+[\"']?(?:%s)(?![\w-])" % "|".join(re.escape(n) for n in sorted(ENTRY)))
+# send.py run (not only named, as in grep "send.py entry" or echo): the same runner rule as OUT
+SEND_PY = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))" + RUNNER + r"\s+(?:[^\s;&|]+\s+){0,4}?[^\s;&|]*?\bsend\.py\s+[\"']?(?:%s)(?![\w-])"
+                     % "|".join(re.escape(n) for n in sorted(ENTRY)))
 
 
 def to_entry(name, inp):

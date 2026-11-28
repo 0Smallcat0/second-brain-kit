@@ -426,7 +426,8 @@ def _kit_heads(now, days=3):
             keep.append(line)
             heads.add(j.get("head", ""))
     if len(keep) < len(lines) and f.stat().st_size > 200000:
-        try:
+        try:  # lines note_sent appended since the read above stay (else they would be taken for the user's own words)
+            keep += f.read_text(encoding="utf-8").splitlines()[len(lines):]
             f.write_text("\n".join(keep) + "\n", encoding="utf-8")
         except Exception:
             pass
