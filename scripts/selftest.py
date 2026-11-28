@@ -1398,6 +1398,25 @@ def main():
         check("ledger: closing it without saying where the reply is refused", rc != 0 and "reply" in (out + err), out + err)
         rc, out, err = run([L, "done", lid, "--evidence", "portals re-sent 10:05; reply draft in thread 1a1f27fa6519a569 read back"], env=env)
         check("ledger: closing it with the reply draft named passes", rc == 0, out + err)
+        # 11-29: course-psych, handed one part of L0582 with --ledger, closed the whole item with its part's evidence
+        rc, out, _ = run([L, "add", "use every quota before its reset", "--to", "study"], env=env)
+        lo = out.strip()
+        lab_dir, study_dir, entry_dir = home / "managers" / "lab", home / "managers" / "study", home / "managers" / "entry"
+        entry_dir.mkdir(parents=True, exist_ok=True)
+        rc, out, err = run([L, "done", lo, "--evidence", "my part: notebook made, 39 sources"], env=env, cwd=str(lab_dir))
+        led = (home / "ledger.md").read_text(encoding="utf-8")
+        check("ledger: a topic cannot close an item another topic owns (tick your line, tell the owner)",
+              rc != 0 and "belongs to study" in err and ("- %s | dispatched:study |" % lo) in led, out + err)
+        rc, out, err = run([L, "done", lo, "--evidence", "all parts measured, table opened"], env=env, cwd=str(study_dir))
+        check("ledger: the owning topic closes it", rc == 0 and ("- %s | done |" % lo) in (home / "ledger.md").read_text(encoding="utf-8"), out + err)
+        rc, out, err = run([L, "reopen", lo, "study", "--evidence", "closed by mistake: two parts still open"], env=env, cwd=str(entry_dir))
+        led = (home / "ledger.md").read_text(encoding="utf-8")
+        check("ledger: reopen puts a wrongly closed item back with the reason and the old evidence",
+              rc == 0 and ("- %s | dispatched:study |" % lo) in led and "closed by mistake" in led and "was done: all parts measured" in led, out + err)
+        rc, out, err = run([L, "reopen", lo, "--evidence", "again, but it is open"], env=env)
+        check("ledger: reopen refuses an item that is not closed", rc != 0 and "not closed" in err, out + err)
+        rc, out, err = run([L, "done", lo, "--evidence", "entry opened the table, all parts there"], env=env, cwd=str(entry_dir))
+        check("ledger: the entry may close any item", rc == 0, out + err)
         rc, out, err = run([L, "add", "read the bank mail and note the maintenance window", "--done-when", "no reply owed, note written"], env=env)
         check("ledger: a mail item whose text already covers the reply gets no note",
               rc == 0 and "a reply draft in that thread" not in [x for x in (home / "ledger.md").read_text(encoding="utf-8").splitlines() if out.strip() in x][0], out + err)
