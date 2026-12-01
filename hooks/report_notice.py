@@ -18,7 +18,18 @@ Stop: such a step came after the last message to the entry in this turn -> mode 
 mode warn only writes the turn to the log.
 Only in a topic session (its folder is <SBK_HOME>/managers/<name>, not the entry's). Modes (config.json
 modes.report_notice): off; log (only logs/report_notice.log); warn (default: the note, Stop logs); block (warn + Stop).
+A shell step is a to-do write when the file changed while it ran (its start from the transcript): a script that never
+names owner-todo.md counts (seen: `python upd.py` wrote a row), a grep with 2>/dev/null does not. Replay reads only the
+command.
+
+todo_dates (same PostToolUse, also in the entry; modes.todo_dates: off, log, warn = default): after a to-do write, the
+rows of the to-do table it touched (row head in the tool input, or the topic column naming this session) whose deadline
+column shows a date with no outside source next to it get a note: as due, show only a date a teacher, school, system,
+form or organizer set, with its source; a date of the topic's own (a buffer, a recheck) is an alarm row, not his.
+Seen: a topic wrote its own early dates into the deadline cell, the entry passed them on as due, and the user was asked
+to send files nobody had asked for.
     python report_notice.py --replay <transcript.jsonl>...   the steps it would name and the turns it would stop
+    python report_notice.py --dates <to-do file>             the rows todo_dates would name
 """
 import datetime
 import json
@@ -47,6 +58,20 @@ TAB_TEXT = re.compile(r'tabId:? (\d+): "(?:[^"\\]|\\.)*" \("([^"]+)"\)')
 TAB_JSON = re.compile(r'"tabId":(\d+),"title":"(?:[^"\\]|\\.)*","url":"([^"]+)"')
 CHROME = "mcp__claude-in-chrome__"
 CLICKS = {"left_click", "double_click", "triple_click", "key"}
+TODO_WRITE = re.compile(r"(?i)write|open\(.*['\"][wa]|(?<![\d&])>>?(?!&)|Set-Content|Add-Content|Out-File|sed -i")  # 2>/dev/null, 2>&1 are not writes
+FRESH = 900  # seconds: only a to-do file changed this recently makes a shell step look up when it began
+
+# todo_dates: a deadline cell's dates and the words that name who set them
+DUE_HEAD = re.compile(r"(?i)^(?:期限|截止|到期|deadline|due)")
+TOPIC_HEAD = re.compile(r"(?i)^(?:主題|topic|session)$")
+DATE = re.compile(r"(?<![\d/.:-])(?:20\d\d[/-])?(?:1[0-2]|0?[1-9])[/-](?:3[01]|[12]\d|0?[1-9])(?![\d/:])"
+                  r"|(?<!\d)(?:1[0-2]|[1-9])\s*月\s*(?:3[01]|[12]\d|[1-9])\s*日")
+SOURCE = re.compile(r"(?i)老師|教授|助教|課表|上課|系統|簡章|公告|官網|官方|規定|規則|表單|登記|報名頁|主辦|大會|Moodle|FAQ|"
+                    r"截止|報到|放榜|招生|學校|系辦|系上|網站|頁面寫|信上|來信|通知|條款|章程|議程|行事曆|"
+                    r"你說|本人說|你訂|你選|你要|\bteacher\b|\bschool\b|\bportal\b|\bsystem\b|\bform\b|\bdeadline\b|"
+                    r"\bdue\b|\bcloses?\b|syllabus|organi[sz]er|announce")
+CLAUSE_SPLIT = re.compile(r"[；;、，,。]")
+PAREN = re.compile(r"([（(][^（）()]*[）)])")
 
 
 def entry_names():
@@ -92,8 +117,48 @@ def _browser(name, inp, urls):
     return None
 
 
-def classify(name, inp, urls):
-    """What the step changed for the user (one line), or None."""
+def todo_file():
+    """The user's to-do file in this home, or None."""
+    for n in TODO_FILES:
+        p = home() / n
+        if p.is_file():
+            return p
+    return None
+
+
+def todo_changed(started=None):
+    """The to-do file changed in the last FRESH seconds, and not before STARTED (when the step began) if known."""
+    p = todo_file()
+    try:
+        mt = p.stat().st_mtime if p else 0
+    except OSError:
+        return False
+    return bool(mt) and time.time() - mt < FRESH and (started is None or mt >= started - 2)
+
+
+def step_start(path, tid):
+    """When the step TID began: the time of the transcript record holding its call, or None."""
+    if not path or not tid:
+        return None
+    for rec in tail(path, 1000000):
+        if rec.get("type") == "assistant" and any(b.get("id") == tid for b in assistant_blocks(rec)):
+            return _secs(rec.get("timestamp")) or None
+    return None
+
+
+def changed_by(path, tid):
+    """For a shell step that just ran: True if the to-do file changed while it ran (the command need not name it:
+    seen, a topic wrote its row with `python upd.py`), False if not, None if the step's start is unknown and the
+    file changed lately (then the command decides, as in replay)."""
+    if not todo_changed():
+        return False
+    started = step_start(path, tid)
+    return None if started is None else todo_changed(started)
+
+
+def classify(name, inp, urls, changed=None):
+    """What the step changed for the user (one line), or None. CHANGED (shell steps that just ran, from changed_by):
+    whether the to-do file changed during the step; None = judge by the command (replay can only read that)."""
     inp = inp or {}
     if name in ("Write", "Edit", "MultiEdit"):
         if Path(str(inp.get("file_path") or "")).name in TODO_FILES:
@@ -101,7 +166,7 @@ def classify(name, inp, urls):
         return None
     if name in SHELL_TOOLS:
         cmd = str(inp.get("command") or "")
-        if any(t in cmd for t in TODO_FILES) and re.search(r"(?i)write|open\(.*['\"][wa]|>>?|Set-Content|Add-Content|Out-File|sed -i", cmd):
+        if changed or (changed is None and any(t in cmd for t in TODO_FILES) and TODO_WRITE.search(cmd)):
             return "todo: the user's to-do list was changed"
         if CLOSE.search(cmd):
             return "closed: " + cmd[cmd.find("ledger.py"):][:80].split("--evidence")[0].strip()
@@ -243,6 +308,78 @@ def untold(records):
     return left
 
 
+def clauses(cell):
+    """A cell cut at ；;、，,。 — a bracket with a date of its own gives its own clauses, one without a date stays with the
+    clause before it ("12/3 14:10（the teacher set only this）" is one clause, "12/4（portal closes 12/9）" two)."""
+    out = []
+    for part in PAREN.split(cell or ""):
+        if PAREN.fullmatch(part):
+            inner = part[1:-1]
+            if DATE.search(inner):
+                out.extend(c for c in CLAUSE_SPLIT.split(inner) if c.strip())
+            elif out:
+                out[-1] += part
+            else:
+                out.append(part)
+        else:
+            out.extend(c for c in CLAUSE_SPLIT.split(part) if c.strip())
+    return out
+
+
+def _md(d):
+    m = re.search(r"(\d{1,2})\s*[/月-]\s*(\d{1,2})\s*日?$", d.strip())
+    return (int(m.group(1)), int(m.group(2))) if m else d
+
+
+def unsourced(cells, due):
+    """Clauses of the deadline cell CELLS[DUE] holding a date with no source word, unless another clause of the row
+    names the same date next to one."""
+    sourced = {_md(d) for c in cells for cl in clauses(c) if SOURCE.search(cl) for d in DATE.findall(cl)}
+    return [c.strip() for c in clauses(cells[due] if len(cells) > due else "")
+            if DATE.search(c) and not SOURCE.search(c) and not all(_md(d) in sourced for d in DATE.findall(c))]
+
+
+def _cells(line):
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def undated(text, touched=None, me=None):
+    """Rows of the first to-do table with a deadline column whose deadline shows a date with no outside source:
+    ["row head: clause / clause", ...]. Only rows whose head is in TOUCHED (the tool input) or whose topic cell is ME,
+    unless both are None (all rows)."""
+    out, due, topic = [], None, None
+    for line in (text or "").splitlines():
+        if not line.lstrip().startswith("|"):
+            if due is not None:
+                break  # that table ended
+            continue
+        cells = _cells(line)
+        if due is None:
+            heads = [i for i, c in enumerate(cells) if DUE_HEAD.match(c)]
+            if heads:
+                due = heads[0]
+                topic = next((i for i, c in enumerate(cells) if TOPIC_HEAD.match(c)), None)
+            continue
+        if set("".join(cells)) <= set("-: "):
+            continue
+        head = cells[0]
+        mine = me is not None and topic is not None and len(cells) > topic and cells[topic] == me
+        if touched is not None or me is not None:
+            if not (mine or (touched and head[:24] and head[:24] in touched)):
+                continue
+        bad = unsourced(cells, due)
+        if bad:
+            out.append("%s: %s" % (head[:40], " / ".join(b[:50] for b in bad[:3])))
+    return out
+
+
+DUE_NOTE = ("[todo_dates] In the user's to-do list the deadline column shows a date nobody outside set, or without its "
+            "source: {rows}. As due, show him only a date a teacher, school, system, form or organizer set, with that "
+            "source next to it; a date of your own (an early date, a recheck) goes into an alarm row, never to him as "
+            "due (seen: a topic's own early dates were passed on as due and he was asked to send files nobody wanted). "
+            "Fix the row now; when the date is outside, write its source in.")
+
+
 NOTE = ("[report_notice] This step changed something the user can see ({what}). Tell the entry now in one SendMessage "
         "to \"{entry}\": what changed and the evidence (item id, link, file), and any other change it has not heard "
         "yet, before going on; he may ask the entry about it any minute (seen: a bot joined at 01:14, the entry heard at "
@@ -250,20 +387,48 @@ NOTE = ("[report_notice] This step changed something the user can see ({what}). 
         "this exact change, go on.")
 
 
+def due_note(what, inp, cwd):
+    """todo_dates: the note for a to-do write whose rows show a date with no outside source, or ""."""
+    m = mode("todo_dates", "warn")
+    if m == "off" or not (what or "").startswith("todo"):
+        return ""
+    me = topic_of(cwd)
+    try:
+        if me is None and Path(cwd).resolve() == (home() / "entry").resolve():
+            me = "entry"
+        target = Path(str(inp.get("file_path"))) if inp.get("file_path") else todo_file()
+        text = target.read_text(encoding="utf-8")
+    except Exception:
+        return ""
+    rows = undated(text, json.dumps(inp, ensure_ascii=False), me)
+    if not rows:
+        return ""
+    log("todo_dates", "%s: %s: %s" % (m, me, " | ".join(rows)[:400]))
+    more = " (and %d more row(s))" % (len(rows) - 4) if len(rows) > 4 else ""
+    return DUE_NOTE.format(rows="; ".join(rows[:4]) + more) if m in ("warn", "block") else ""
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--replay":
         replay(sys.argv[2:])
         return
-    data = read_input()
-    m = mode("report_notice", "warn")
-    if m == "off" or not topic_of(data.get("cwd") or os.getcwd()):
+    if len(sys.argv) >= 3 and sys.argv[1] == "--dates":
+        for r in undated(Path(sys.argv[2]).read_text(encoding="utf-8")):
+            print(r)
         return
+    data = read_input()
+    cwd = data.get("cwd") or os.getcwd()
     event = data.get("hook_event_name") or ""
     path = data.get("transcript_path") or ""
+    m = mode("report_notice", "warn")
     if event == "PostToolUse":
         name, inp = str(data.get("tool_name") or ""), data.get("tool_input") or {}
-        what = classify(name, inp, {})
-        if not what or not path:
+        changed = changed_by(path, data.get("tool_use_id")) if name in SHELL_TOOLS else None
+        what = classify(name, inp, {}, changed)
+        dated = due_note(what, inp, cwd)
+        if m == "off" or not topic_of(cwd) or not what or not path:
+            if dated:
+                add_context("PostToolUse", dated)
             return
         urls, notes = {}, Notes()  # only now read the transcript: tab addresses, and was a note given already
         for kind, ts, _ in steps(tail(path), urls, skip_id=data.get("tool_use_id")):
@@ -276,9 +441,14 @@ def main():
                 return
         give = notes.note(time.time())
         log("report_notice", "%s: step%s: %s: %s" % (m, "" if give else " (noted already)", path, what))
-        if m in ("warn", "block") and give:
-            add_context("PostToolUse", NOTE.format(what=what, entry=SHOWN))
+        text = [NOTE.format(what=what, entry=SHOWN)] if m in ("warn", "block") and give else []
+        if dated:
+            text.append(dated)
+        if text:
+            add_context("PostToolUse", "\n".join(text))  # one JSON answer per hook run
     elif event == "Stop":
+        if m == "off" or not topic_of(cwd):
+            return
         if data.get("stop_hook_active") or not path:
             return
         left = untold(tail(path))

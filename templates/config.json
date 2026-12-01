@@ -21,6 +21,7 @@
     "requests_reinject": "warn",
     "stop_evidence": "log",
     "report_notice": "warn",
+    "todo_dates": "warn",
     "vault_snapshot": "warn",
     "usage_warn": "off",
     "inbox_notice": "off",

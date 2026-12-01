@@ -1269,6 +1269,59 @@ def main():
         rc, out, _ = run([RN, "--replay", rt], None, env)
         check("report_notice: --replay lists the note and the stop", rc == 0 and "NOTE" in out and "STOP" in out, out)
 
+        # ---- todo_dates: only a date someone outside set is shown as due (seen: a topic's own early dates were
+        # passed on as due and the user was asked to send files nobody wanted) ----
+        tpath = home / "owner-todo.md"
+        old_todo = tpath.read_text(encoding="utf-8") if tpath.exists() else None
+
+        def todo_rows(*rows):
+            tpath.write_text("# To-do\n\n| item | 期限 | where | 主題 | read back |\n|---|---|---|---|---|\n"
+                             + "".join("| %s | %s | x | %s | x |\n" % r for r in rows)
+                             + "\nOther notes\n\n| a | 1/2 |\n", encoding="utf-8")
+        ed = {"file_path": str(tpath), "old_string": "x", "new_string": "| Third talk files | x |"}
+        todo_rows(("Third talk files", "12/3 14:10（draft 11/30 前、others 12/2 前傳）", "contest"),
+                  ("Other topic row", "11/29 今天", "grad"))
+        rc, out, _ = rn([u0], ed, name="Edit")
+        check("todo_dates: the topic's own early dates in the deadline cell get the note, in the same answer as the report note",
+              rc == 0 and "[todo_dates]" in out and "11/30" in out and "12/2" in out and "[report_notice]" in out
+              and out.count("hookSpecificOutput") == 1, out)
+        check("todo_dates: a row of another topic this write did not touch is not named", "Other topic row" not in out, out)
+        rc, out, _ = rn([u0], ed, name="Edit", cwd=edir)
+        check("todo_dates: the entry writing that row gets the note too (no report note there)",
+              rc == 0 and "[todo_dates]" in out and "[report_notice]" not in out, out)
+        rc, out, _ = rn([u0], ed, name="Edit", e=dict(env, SBK_MODE_TODO_DATES="off"))
+        check("todo_dates: mode off gives no note", rc == 0 and "[todo_dates]" not in out, out)
+        rc, out, _ = run([RN, "--dates", tpath], None, env)
+        check("todo_dates: --dates lists the rows it would name", rc == 0 and "Third talk files" in out and "11/30" in out, out)
+        todo_rows(("Third talk files", "12/3 14:10（the teacher set only this time）", "contest"),
+                  ("Upload", "12/4（portal closes 12/9 17:00）", "contest"))
+        rc, out, _ = rn([u0], dict(ed, new_string="| Third talk files | x |\n| Upload | x |"), name="Edit")
+        check("todo_dates: a date with its outside source passes; a buffer next to the real deadline is named alone",
+              rc == 0 and "[todo_dates]" in out and "Upload: 12/4" in out and "Third talk" not in out and "12/9" not in out, out)
+        rc, out, _ = rn([u0], {"command": "grep -n bob owner-todo.md 2>/dev/null; ls x 2>&1"})
+        check("report_notice: a read of the to-do list with 2>/dev/null is not a write", rc == 0 and out.strip() == "", out)
+        t_old = time.time() - 3600
+        os.utime(tpath, (t_old, t_old))
+        rc, out, _ = rn([u0], {"command": "python -c \"open('notes.md','w').write('see owner-todo.md')\""})
+        check("report_notice: a shell step naming the to-do list while it did not change is not a to-do write",
+              rc == 0 and out.strip() == "", out)
+        todo_rows(("Third talk files", "12/3 14:10（draft 11/30 前）", "contest"))
+        rc, out, _ = rn([u0], {"command": "python -c \"P='owner-todo.md'; open(P,'a').write('')\""})
+        check("report_notice: a shell step that changed the to-do list counts, with its dates checked",
+              rc == 0 and "to-do list was changed" in out and "[todo_dates]" in out, out)
+        run_py = {"command": "python -X utf8 upd.py"}
+        rc, out, _ = rn([u0, tl("now", "Bash", run_py, 3)], run_py)
+        check("report_notice: a script run that changed the to-do list counts though the command never names it",
+              rc == 0 and "to-do list was changed" in out and "[todo_dates]" in out and "11/30" in out, out)
+        t_old = time.time() - 60
+        os.utime(tpath, (t_old, t_old))
+        rc, out, _ = rn([u0, tl("now", "Bash", run_py, 3)], run_py)
+        check("report_notice: ... but not when the list changed before that step began", rc == 0 and out.strip() == "", out)
+        if old_todo is None:
+            tpath.unlink()
+        else:
+            tpath.write_text(old_todo, encoding="utf-8")
+
         # ---- compaction re-injection ----
         t2 = tmp / "t2.jsonl"
         jl(t2, [user("first request: tidy my notes"),
@@ -2591,7 +2644,7 @@ def main():
               and "outside_resources" in cfg and "other_tools" not in cfg, cfg)
         check("config template: Basic level, history not read until the user says yes, modes", cfg.get("level") == "basic" and cfg.get("read_history") is False and cfg["modes"] == {
             "vault_guard": "ask", "read_whole": "deny", "requests_reinject": "warn",
-            "stop_evidence": "log", "report_notice": "warn", "vault_snapshot": "warn", "usage_warn": "off", "inbox_notice": "off",
+            "stop_evidence": "log", "report_notice": "warn", "todo_dates": "warn", "vault_snapshot": "warn", "usage_warn": "off", "inbox_notice": "off",
             "level_notice": "warn", "learn_notice": "warn"}, cfg)
         home2 = tmp / "home2"
         (home2 / "managers" / "study").mkdir(parents=True)
