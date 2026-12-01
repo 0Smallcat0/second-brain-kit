@@ -72,6 +72,7 @@ is read instead of `claude agents --json --all`.
 """
 import contextlib
 import datetime
+import fnmatch
 import json
 import os
 import re
@@ -588,8 +589,12 @@ def acct_label(acct):
 
 
 def home_only(name):
+    """NAME always runs on the home account: a name or a pattern in session_account "home" ("course-*": every course
+    topic, also one started later; their school sites ask for a picture check only the home account's browser has
+    passed)."""
     h = _sa().get("home", ["entry"])
-    return name in h if isinstance(h, list) else name == "entry"
+    h = [h] if isinstance(h, str) else h if isinstance(h, list) else ["entry"]
+    return any(isinstance(p, str) and fnmatch.fnmatchcase(name, p) for p in h)
 
 
 def account_for(name):

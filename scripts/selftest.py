@@ -1999,6 +1999,16 @@ def main():
               and "[account poolcc]" in out and "on poolcc" in out, out + err)
         rc, out, err = run(["-c", imp + "print(session.open_session('entry'))"], env=envr)
         check("accounts: the entry always starts on the home account", "claude --bg" in out and "[account" not in out, out + err)
+        (hw / "config.json").write_text(json.dumps(dict(acfg, session_account={
+            "config_dir": [str(ccq), str(ccp)], "max_used": 90, "home": ["entry", "course-*"], "home_max_used": 90})), encoding="utf-8")
+        (hw / "managers" / "course-math").mkdir(parents=True, exist_ok=True)
+        rc, out, err = run(["-c", imp + "print(session.open_session('course-math'))"], env=envr)
+        check("accounts: a pattern in 'home' (course-*) keeps every topic it matches on the home account",
+              "claude --bg" in out and "[account" not in out, out + err)
+        rc, out, err = run(["-c", imp + "print(session.open_session('study'))"], env=envr)
+        check("accounts: a topic the pattern does not match still goes to the other account", "on poolcc" in out, out + err)
+        (hw / "config.json").write_text(json.dumps(dict(acfg, session_account={
+            "config_dir": [str(ccq), str(ccp)], "max_used": 90, "home": ["entry"], "home_max_used": 90})), encoding="utf-8")
         usage(ccp, 95)
         rc, out, err = run(["-c", imp + "print(session.open_session('study'))"], env=envr)
         check("accounts: the other account past max_used -> the topic starts at home",
