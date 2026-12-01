@@ -2364,6 +2364,41 @@ def main():
         check("handover L0928: the tick replaces one written hand-over per tick, the others on the next ticks, until none is left",
               [o.count("RENEWED (dry run)") for o in outs] == [1, 1, 1] and outs[0].count("replaced on the next tick") == 2
               and not left and not hdue.exists(), " | ".join(outs))
+        # L1065: a hand-over rewrite kept an open item only inside a file name and an old Closed line (12-01 09:43)
+        dd = hw / "managers" / "drop"
+        dd.mkdir(parents=True, exist_ok=True)
+        (dd / "task.md").write_text(
+            "# drop - task.md\n\n## Now\n- A528 invites (table D:/x/_daily/L9001-team-table.md)\n"
+            "- Goal (L9002, entry): keep the notes\n- [x] L9003 finished part\n- 5. yue (L9006/L9007) both carried\n"
+            "- [ ] L9008a Moodle re-read 12-02\n\n## Closed\n- 2026-11-29: L9001 table citation fixed; L9004 old line\n",
+            encoding="utf-8")
+        saved_led_d = led.read_text(encoding="utf-8")
+        led.write_text(saved_led_d.rstrip("\n") + "\n" + "".join(
+            "- L900%d | dispatched:drop | 2026-12-01T09:00:00 | item %d of drop | ev: \n" % (k, k) for k in range(1, 9)),
+            encoding="utf-8")
+        rc, out, err = run([HO, "dropped", "drop"], env=envl)
+        gone = sorted(set(re.findall(r"drop (L\d{4})", out)))
+        check("handover L1065: an open item kept only in a file name, on a done line, under Closed or nowhere is "
+              "found; 'Goal (L9002,', '(L9006/L9007)' and 'L9008a' count as carried",
+              gone == ["L9001", "L9003", "L9004", "L9005"], out + err)
+        ag(("drop", "idle"))
+        jl(cdir / "projects" / "p" / "sess-drop.jsonl", [user("hi"), usage(170000)])
+        rc, out, err = run([HO, "check"], env=envl)
+        fl = json.loads(hdue.read_text(encoding="utf-8"))
+        os.utime(dd / "task.md", (fl["drop"]["ts"] + 30, fl["drop"]["ts"] + 30))
+        (hw / "config.json").write_text(json.dumps(dict(hcfg, handover_quiet_min=0)), encoding="utf-8")
+        rc, out, err = run([HO, "due"], env=envl)
+        dib = (hw / "inbox" / "drop.md").read_text(encoding="utf-8") if (hw / "inbox" / "drop.md").exists() else ""
+        check("handover L1065: at the replacement each left-out open item becomes an unticked inbox line of that "
+              "topic and the result names them; the carried ones do not",
+              "RENEWED (dry run): drop" in out and "put back in its inbox: L9001 L9003 L9004 L9005" in out
+              and all("- [ ] L900%d |" % k in dib for k in (1, 3, 4, 5))
+              and not any("- [ ] L900%d |" % k in dib for k in (2, 6, 7, 8)), out + err + dib)
+        hsrc2 = (KIT / "entry" / "handover.py").read_text(encoding="utf-8")
+        rsrc2 = (KIT / "hooks" / "requests_reinject.py").read_text(encoding="utf-8")
+        check("handover L1065: the request and both hook notices include HANDOVER_KEEP",
+              "+ HANDOVER_KEEP +" in hsrc2 and rsrc2.count("HANDOVER_KEEP") == 3, "")
+        led.write_text(saved_led_d, encoding="utf-8")
         (hw / "config.json").write_text(json.dumps(hcfg), encoding="utf-8")
         ag(("study", "busy"))
         rc, out, err = run([HO, "check"], env=envl)

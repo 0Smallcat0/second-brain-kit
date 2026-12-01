@@ -10,6 +10,12 @@ from pathlib import Path
 
 MODES = {"off", "log", "warn", "ask", "deny", "block"}
 
+# The last check of every hand-over (handover.py's request and both notices of requests_reinject.py): a rewrite
+# of Now once kept an open item only as a date-line mention and it was not done for 11 hours (12-01).
+HANDOVER_KEEP = ("Before you stop, go through every open item of the old Now and Requests by its number and "
+                 "name: each must still have its own open line in the new Now or Requests, or a line under "
+                 "\"Closed\" with its result; an item left only as a date, an alarm or a file name counts as gone.")
+
 # The shell tools: on Windows Claude Code routes shell commands through PowerShell when that tool is
 # enabled, so a hook that matches only "Bash" never sees them (code.claude.com hooks page, PowerShell).
 SHELL_TOOLS = ("Bash", "PowerShell")

@@ -10,6 +10,8 @@
     handover.py due              replace the background sessions a hook flagged as too long, once their
                                  task.md is written and they are idle (the alarm tick runs this)
     handover.py words FILE.jsonl OUT.md      write the user's words of one transcript to OUT.md
+    handover.py dropped [NAME]   open tracker items a topic's task.md no longer carries (the weekly review
+                                 runs it; at every replacement they become inbox lines of that topic)
 
 A session's state lives only in two files: its task.md and its words file. So a long conversation can
 be replaced by a fresh one at any time:
@@ -46,15 +48,56 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
 import send  # noqa: E402
 import session  # noqa: E402
-from _common import conversation_tokens, human_text, iter_records  # noqa: E402
+from _common import HANDOVER_KEEP, conversation_tokens, human_text, iter_records  # noqa: E402
 
 HAND = ("Hand-over before this conversation is replaced by a fresh one (handover.py). Update task.md in "
         "this folder now (create it if missing): rewrite the top section \"Now\" in at most 40 lines with "
         "the decisions still in force and the user's words that set them (verbatim, with dates), work half "
         "done, background jobs and their output paths, next steps and dates. Every finished item becomes "
         "one line (date, result, evidence path) under \"Closed\" at the bottom; before shortening, append "
-        "the long text to task-archive.md in the same folder. Do only this, then stop. Do not reply to the "
-        "entry and start nothing new.")
+        "the long text to task-archive.md in the same folder. " + HANDOVER_KEEP + " Do only this, then stop. "
+        "Do not reply to the entry and start nothing new.")
+
+# A tracker id as task.md carries an item: a whole token, a letter suffix allowed (L0703a), not part of a
+# file name (D:/x/L1007-team-table.md kept the id of an item the 12-01 hand-over had dropped)
+LID = re.compile(r"(?<!\w)(L\d{4})[a-z]?(?!\w|[-_.]\w)")
+CLOSED_HEAD = re.compile(r"(?m)^#+\s*Closed\b")
+DONE_MARK = re.compile(r"\[[xX]\]")
+
+
+def carried(text):
+    """Tracker ids on lines of task.md that are not done ([x]) and stand above the "Closed" heading."""
+    m = CLOSED_HEAD.search(text)
+    live = text[:m.start()] if m else text
+    return {i for line in live.splitlines() if not DONE_MARK.search(line) for i in LID.findall(line)}
+
+
+def dropped(name):
+    """Open tracker items dispatched to NAME that its task.md no longer carries: [(id, text)].
+    Measured 12-01 on 16 topics, 37 open items: 3 found, all real (one dropped by a hand-over at 09:43)."""
+    task = session.folder(name) / "task.md"
+    try:
+        text = task.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    _head, items = send.ledger.load()
+    have = carried(text)
+    return [(it[0], it[3]) for it in items if it[1] == "dispatched:" + name and it[0] not in have]
+
+
+def carry_dropped(name):
+    """At the replacement: each open item the hand-over left out becomes an unticked inbox line, which the
+    fresh conversation moves into its task.md first (a hand-over that drops an item must not lose it)."""
+    lost = dropped(name)
+    for lid, text in lost:
+        send.deliver(name, "Hand-over check: open tracker item %s has no open line in task.md after the hand-over "
+                     "(a date, an alarm or a file name does not count). Put it back under Now or Requests, or close "
+                     "it with evidence. The item: %s" % (lid, text[:400]), lid)
+    return [lid for lid, _t in lost]
+
+
+def with_lost(res, lost):
+    return res + ("; open items the hand-over left out of task.md, put back in its inbox: " + " ".join(lost) if lost else "")
 
 
 def claude_dir():
@@ -252,9 +295,10 @@ def run(name, wait_min=None):
     if not ok:
         return "NO-HANDOVER: task.md of %s did not change within %g minutes; the old session is kept" % (name, wait)
     old = session.find(name) or old  # a resumed conversation may have a new id
+    lost = carry_dropped(name)
     res = replace(name, old)
     unflag(name)
-    return res
+    return with_lost(res, lost)
 
 
 def replace(name, old):
@@ -386,7 +430,8 @@ def due(now=None):
         done += 1
         flags.pop(name)
         write_due(flags)
-        out.append("RENEWED (dry run): %s" % name if session.dry() else replace(name, r))
+        lost = carry_dropped(name)
+        out.append(with_lost("RENEWED (dry run): %s" % name if session.dry() else replace(name, r), lost))
     write_due(flags)
     return "; ".join(out)
 
@@ -483,6 +528,12 @@ def main():
         print(due() or "nothing flagged")
     elif a[:1] == ["words"] and len(a) == 3:
         print("%d user messages -> %s" % (words(a[1], a[2]), a[2]))
+    elif a[:1] == ["dropped"] and len(a) <= 2:
+        _head, items = send.ledger.load()
+        names = [a[1]] if len(a) == 2 else sorted({it[1][len("dispatched:"):] for it in items
+                                                    if it[1].startswith("dispatched:")})
+        lines = ["%s %s: %s" % (n, lid, t[:120]) for n in names for lid, t in dropped(n)]
+        print("\n".join(lines) if lines else "every open tracker item is carried in its topic's task.md")
     else:
         sys.exit(__doc__)
 

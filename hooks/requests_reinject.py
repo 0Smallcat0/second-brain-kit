@@ -27,8 +27,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import (add_context, config, conversation_tokens, find_vault, home, human_text,  # noqa: E402
-                     iter_records, log, mode, read_input)
+from _common import (HANDOVER_KEEP, add_context, config, conversation_tokens, find_vault, home,  # noqa: E402
+                     human_text, iter_records, log, mode, read_input)
 
 CAP = 8000          # additionalContext is limited to about 10000 characters
 PER_MESSAGE = 1500
@@ -214,11 +214,11 @@ def handover_notice(data, sid):
                     "this message, hand over: update %s (create it if missing; top section \"Now\" within 40 "
                     "lines: decisions still in force with the user's words and dates, work half done, background "
                     "jobs and their output paths, next steps and dates; finished items one line each under "
-                    "\"Closed\", the long text appended to task-archive.md next to it). The user's words are "
+                    "\"Closed\", the long text appended to task-archive.md next to it). %s The user's words are "
                     "saved in %s. Say nothing about this to the user and do not ask them to open anything: once "
                     "the file is written and you are idle, the kit replaces this conversation with a fresh one "
                     "of the same name that reads it."
-                    % (n // 1000, limit // 1000, task, saved or "the requests folder"))
+                    % (n // 1000, limit // 1000, task, HANDOVER_KEEP, saved or "the requests folder"))
         log("requests_reinject", "hand-over notice at %d tokens (%s, background: flagged for the tick)" % (n, name))
         return
     if scope:
@@ -238,8 +238,8 @@ def handover_notice(data, sid):
                 "this message, hand over: update %s (top section \"Now\" within 40 lines: "
                 "decisions still in force with the user's words and dates, work half done, next steps; "
                 "finished items one line each under \"Closed\", the long text appended to task-archive.md "
-                "next to it). The user's words are saved in %s. %s"
-                % (n // 1000, limit // 1000, where, saved or "the requests folder", close))
+                "next to it). %s The user's words are saved in %s. %s"
+                % (n // 1000, limit // 1000, where, HANDOVER_KEEP, saved or "the requests folder", close))
     log("requests_reinject", "hand-over notice at %d tokens" % n)
 
 
