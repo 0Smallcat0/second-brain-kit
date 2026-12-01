@@ -1228,6 +1228,7 @@ def _launch(name, c, d, first, text, fresh, allrows):
         print("CAP: every account is at its limit (the home account keeps its rest for %s); %s waits in its inbox "
               "until one resets (the alarm tick retries)" % (", ".join(_sa().get("home") or ["entry"]), name))
         return 3
+    common += chrome_args(name, acct)
     where = " on %s" % acct_label(acct) if acct or len(accounts()) > 1 else ""
     if old:
         msg = text if text is not None else (first or "Your inbox has new work.")
@@ -1769,10 +1770,29 @@ def trust():
         _trust_one(acct)
 
 
-def _trust_one(acct):
+def _global_cfg_path(acct=""):
+    """Claude Code's global config file (.claude.json) of account ACCT ("" = home)."""
     base = acct or _home_cfg()
-    cands = [Path(base) / ".claude.json"] if base else [Path.home() / ".claude.json"]
-    p = next((x for x in cands if x.exists()), cands[0])
+    return Path(base) / ".claude.json" if base else Path.home() / ".claude.json"
+
+
+def chrome_args(name, acct):
+    """["--chrome"] for a start of NAME on another account when the home account turns Claude in Chrome on by
+    default and NAME may use its tools: that setting lives in each account's own .claude.json, so a topic moved to
+    an account where it was never turned on started with no browser tool at all (measured 12-01)."""
+    if not acct or "mcp__claude-in-chrome" not in tools_for(name):
+        return []
+
+    def on(a):
+        try:
+            return json.loads(_global_cfg_path(a).read_text(encoding="utf-8")).get("claudeInChromeDefaultEnabled") is True
+        except Exception:
+            return False
+    return ["--chrome"] if on("") and not on(acct) else []
+
+
+def _trust_one(acct):
+    p = _global_cfg_path(acct)
     try:
         data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
     except Exception as e:

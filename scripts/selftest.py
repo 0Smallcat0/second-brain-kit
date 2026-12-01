@@ -2007,6 +2007,23 @@ def main():
               "claude --bg" in out and "[account" not in out, out + err)
         rc, out, err = run(["-c", imp + "print(session.open_session('study'))"], env=envr)
         check("accounts: a topic the pattern does not match still goes to the other account", "on poolcc" in out, out + err)
+        # Claude in Chrome on by default at home (its .claude.json) and the topic may use it: a start on the other account
+        # passes --chrome, since that account's own .claude.json never turned it on
+        (hw / "config.json").write_text(json.dumps(dict(acfg, allowed_tools={"topic": "Read,mcp__claude-in-chrome",
+            "entry": "Read,mcp__claude-in-chrome"}, session_account={"config_dir": [str(ccq), str(ccp)], "max_used": 90,
+            "home": ["entry"], "home_max_used": 90})), encoding="utf-8")
+        (ccr / ".claude.json").write_text(json.dumps({"claudeInChromeDefaultEnabled": True}), encoding="utf-8")
+        rc, out, err = run(["-c", imp + "print(session.open_session('study')); print(session.open_session('entry'))"], env=envr)
+        lines = [x for x in out.splitlines() if "claude --bg" in x]
+        check("accounts: Chrome on by default at home -> a topic started on the other account gets --chrome; the entry "
+              "at home does not need it", len(lines) == 2 and "--chrome" in lines[0] and "[account poolcc]" in lines[0]
+              and "--chrome" not in lines[1], out + err)
+        (ccp / ".claude.json").write_text(json.dumps({"claudeInChromeDefaultEnabled": True}), encoding="utf-8")
+        rc, out, err = run(["-c", imp + "print(session.open_session('study'))"], env=envr)
+        check("accounts: the other account has Chrome on itself -> no extra flag", "on poolcc" in out and "--chrome" not in out,
+              out + err)
+        (ccr / ".claude.json").unlink()
+        (ccp / ".claude.json").unlink()
         (hw / "config.json").write_text(json.dumps(dict(acfg, session_account={
             "config_dir": [str(ccq), str(ccp)], "max_used": 90, "home": ["entry"], "home_max_used": 90})), encoding="utf-8")
         usage(ccp, 95)
