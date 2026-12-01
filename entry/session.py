@@ -221,15 +221,62 @@ def workers_file():
     return send.home() / "state" / "workers.json"
 
 
+def plan_used(cfg_dir):
+    """Percent of the 7-day plan limit used by the account logged in at config folder CFG_DIR, or None when
+    it cannot be read (no network, an API key login). Same endpoint and cache files (180 s) as usage_warn."""
+    import hashlib
+    import urllib.request
+    d = Path(cfg_dir)
+    cache = send.home() / "state" / ("usage_" + hashlib.md5(str(d).encode("utf-8")).hexdigest()[:8] + ".json")
+    try:
+        c = json.loads(cache.read_text(encoding="utf-8"))
+        if time.time() - c.get("t", 0) < 180:
+            return float(c["data"]["seven_day"]["utilization"])
+    except Exception:
+        pass
+    if dry():
+        return None
+    try:
+        tok = json.loads((d / ".credentials.json").read_text(encoding="utf-8"))["claudeAiOauth"]["accessToken"]
+        req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
+            "Authorization": "Bearer " + tok, "anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-code"})
+        data = json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"t": time.time(), "data": data}), encoding="utf-8")
+        return float(data["seven_day"]["utilization"])
+    except Exception:
+        return None
+
+
+def worker_account(w):
+    """Config folder a claude worker runs in: the first of config worker.config_dir (one folder or a list,
+    in the order the user wants them spent) that is logged in and under worker.max_used percent (default 95)
+    of its weekly limit; None = this account, which is spent last. Usage that cannot be read counts as room."""
+    dirs = w.get("config_dir")
+    dirs = [dirs] if isinstance(dirs, str) else dirs if isinstance(dirs, list) else []
+    try:
+        cap = float(w.get("max_used", 95))
+    except Exception:
+        cap = 95.0
+    for d in dirs:
+        if not isinstance(d, str) or not d.strip() or not (Path(d) / ".credentials.json").exists():
+            continue
+        pct = plan_used(d)
+        if pct is None or pct < cap:
+            return d
+    return None
+
+
 def worker(name, row_id, text, now=None):
     """One-off worker for an alarm row whose text starts with [worker]: gathering that needs no judgement
     (read a mailbox, check a page, compare two files) is done by a fresh `claude -p` run on a cheap model
     instead of waking the topic's long conversation, which rereads its whole history at every wake. The
     worker writes what it found into the topic's task.md and starts the topic session only when something
     needs its judgement. `[worker] [chrome] ...` adds --chrome (the browser extension). config.json
-    "worker": {"model": "sonnet", "effort": "medium", "config_dir": "<folder of a second account the user
-    owns>"}; config_dir is not used for [chrome] rows (the extension belongs to the account signed in to
-    it). It runs in <SBK_HOME>/workers, so the hooks do not take it for the topic session, with the topic's
+    "worker": {"model": "sonnet", "effort": "medium", "config_dir": ["<folder of another account the user
+    owns>", ...], "max_used": 95}: the first listed account with room takes the worker and this one comes
+    last (worker_account); config_dir is not used for [chrome] rows (the extension belongs to the account
+    signed in to it). It runs in <SBK_HOME>/workers, so the hooks do not take it for the topic session, with the topic's
     tool list and permission mode. Counted in wake_limits like a wake. Returns a status line, or None when
     the work has to go the normal way (the topic's inbox): no live routing, no claude, or over the limit."""
     c = cfg()
@@ -290,7 +337,7 @@ def worker(name, row_id, text, now=None):
         args += ["--add-dir", c["vault"]]
     args += ["--", "Read %s in full and carry it out to the end. Work autonomously." % brief]
     env = child_env(name)
-    other = w.get("config_dir") if not chrome else None
+    other = worker_account(w) if not chrome and not codex else None
     if other:
         env["CLAUDE_CONFIG_DIR"] = str(other)
     if other or chrome:  # a token or key in the environment would override that login / disable the extension
@@ -325,8 +372,10 @@ def worker(name, row_id, text, now=None):
     workers_file().parent.mkdir(parents=True, exist_ok=True)
     workers_file().write_text(json.dumps(st, indent=1), encoding="utf-8")
     count_wake(wst, "worker:" + row_id, now)
-    return "worker started for %s%s (%s)" % (name, " on codex" if codex else " on the second account" if other else "",
-                                            brief.name)
+    where = " on codex" if codex else " on the account in %s" % other if other else ""
+    if not codex and not other and not chrome and w.get("config_dir"):
+        where = " on this account (the others are at worker.max_used or not logged in)"
+    return "worker started for %s%s (%s)" % (name, where, brief.name)
 
 
 def _renewed_file():

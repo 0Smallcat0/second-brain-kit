@@ -136,24 +136,60 @@ def todo_changed(started=None):
     return bool(mt) and time.time() - mt < FRESH and (started is None or mt >= started - 2)
 
 
-def step_start(path, tid):
+def step_start(path, tid, recs=None):
     """When the step TID began: the time of the transcript record holding its call, or None."""
     if not path or not tid:
         return None
-    for rec in tail(path, 1000000):
+    for rec in (recs if recs is not None else tail(path, 1000000)):
         if rec.get("type") == "assistant" and any(b.get("id") == tid for b in assistant_blocks(rec)):
             return _secs(rec.get("timestamp")) or None
     return None
 
 
-def changed_by(path, tid):
-    """For a shell step that just ran: True if the to-do file changed while it ran (the command need not name it:
-    seen, a topic wrote its row with `python upd.py`), False if not, None if the step's start is unknown and the
-    file changed lately (then the command decides, as in replay)."""
+SCRIPT = re.compile(r"""["']([^"'\n]+\.(?:py|ps1|sh|js|mjs|cjs|bat|cmd))["']|([^\s"'<>|;&()]+\.(?:py|ps1|sh|js|mjs|cjs|bat|cmd))(?![\w.])""", re.I)
+
+
+def _norm(p):
+    return os.path.normcase(os.path.normpath(str(p).replace("\\", "/")))
+
+
+def runs_todo_script(cmd, recs=(), cwd=None):
+    """A script the command runs names the to-do file: its text on disk, or, once it is gone, the last Write of
+    that path in the transcript (records RECS)."""
+    for m in SCRIPT.finditer(cmd or ""):
+        p = Path(m.group(1) or m.group(2))
+        if not p.is_absolute() and cwd:
+            p = Path(cwd) / p
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")[:500000]
+        except OSError:
+            text = ""
+            for rec in recs:
+                for b in assistant_blocks(rec):
+                    i = b.get("input") or {}
+                    if b.get("name") == "Write" and i.get("file_path") and _norm(i["file_path"]) == _norm(p):
+                        text = str(i.get("content") or "")
+        if any(t in text for t in TODO_FILES):
+            return True
+    return False
+
+
+def changed_by(path, tid, cmd="", cwd=None):
+    """For a shell step that just ran: True if the to-do file changed while it ran and the step is the likely
+    writer: the command names the file with a write in it, or runs a script that names it (seen: a topic wrote
+    its row with `python upd.py`); a file another session changed meanwhile is not this step's (12-01: three
+    writes at 10:02 reached four other topics, one of them only grepping the list). False if not, None if the
+    step's start is unknown and the file changed lately (then the command decides, as in replay)."""
     if not todo_changed():
         return False
-    started = step_start(path, tid)
-    return None if started is None else todo_changed(started)
+    recs = list(tail(path, 1000000)) if path else []  # read twice below; tail() is a generator
+    started = step_start(path, tid, recs)
+    if started is None:
+        return None
+    if not todo_changed(started):
+        return False
+    cmd = cmd or ""
+    return (any(t in cmd for t in TODO_FILES) and bool(TODO_WRITE.search(cmd))) or runs_todo_script(cmd, recs, cwd)
 
 
 def classify(name, inp, urls, changed=None):
@@ -423,7 +459,7 @@ def main():
     m = mode("report_notice", "warn")
     if event == "PostToolUse":
         name, inp = str(data.get("tool_name") or ""), data.get("tool_input") or {}
-        changed = changed_by(path, data.get("tool_use_id")) if name in SHELL_TOOLS else None
+        changed = changed_by(path, data.get("tool_use_id"), str(inp.get("command") or ""), cwd) if name in SHELL_TOOLS else None
         what = classify(name, inp, {}, changed)
         dated = due_note(what, inp, cwd)
         if m == "off" or not topic_of(cwd) or not what or not path:

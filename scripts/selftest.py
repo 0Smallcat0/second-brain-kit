@@ -1310,12 +1310,23 @@ def main():
         check("report_notice: a shell step that changed the to-do list counts, with its dates checked",
               rc == 0 and "to-do list was changed" in out and "[todo_dates]" in out, out)
         run_py = {"command": "python -X utf8 upd.py"}
-        rc, out, _ = rn([u0, tl("now", "Bash", run_py, 3)], run_py)
-        check("report_notice: a script run that changed the to-do list counts though the command never names it",
+        upd = tl("w1", "Write", {"file_path": str(tdir / "upd.py"), "content": "p = 'C:/x/owner-todo.md'\nopen(p, 'a').write('')\n"}, 20)
+        rc, out, _ = rn([u0, upd, tl("now", "Bash", run_py, 3)], run_py)
+        check("report_notice: a script run that changed the to-do list counts though the command never names it "
+              "(the script, gone from disk, is read from its Write in the transcript)",
               rc == 0 and "to-do list was changed" in out and "[todo_dates]" in out and "11/30" in out, out)
+        long_run = {"command": "python -X utf8 train.py --epochs 3"}
+        train = tl("w2", "Write", {"file_path": str(tdir / "train.py"), "content": "print('fit the model')\n"}, 600)
+        rc, out, _ = rn([u0, train, tl("now", "Bash", long_run, 300)], long_run)
+        check("report_notice: a long command whose script never names the to-do list is not its writer when another "
+              "session changes the list meanwhile (12-01: one write reached four topics)", rc == 0 and out.strip() == "", out)
+        grep_run = {"command": "grep -n -i \"funding\" owner-todo.md | cut -c1-300; echo ---"}
+        rc, out, _ = rn([u0, tl("now", "Bash", grep_run, 300)], grep_run)
+        check("report_notice: ... nor a read of the list (grep) that happened to span another session's write",
+              rc == 0 and out.strip() == "", out)
         t_old = time.time() - 60
         os.utime(tpath, (t_old, t_old))
-        rc, out, _ = rn([u0, tl("now", "Bash", run_py, 3)], run_py)
+        rc, out, _ = rn([u0, upd, tl("now", "Bash", run_py, 3)], run_py)
         check("report_notice: ... but not when the list changed before that step began", rc == 0 and out.strip() == "", out)
         if old_todo is None:
             tpath.unlink()
@@ -2481,8 +2492,17 @@ def main():
         hw = tmp / "home-worker"
         for d in ("entry", "managers/study", "inbox", "state"):
             (hw / d).mkdir(parents=True)
-        (hw / "config.json").write_text(json.dumps({"routing": "live", "worker": {"model": "haiku", "config_dir": str(tmp / "second")},
+        (hw / "config.json").write_text(json.dumps({"routing": "live", "worker": {"model": "haiku", "config_dir": [str(tmp / "second"), str(tmp / "third")]},
                                                     "wake_limits": {"per_day": 2, "min_gap_min": 0}}), encoding="utf-8")
+        import hashlib
+
+        def usage_cache(d, pct):  # the 180 s usage cache session.plan_used reads before the network
+            (d / ".credentials.json").parent.mkdir(parents=True, exist_ok=True)
+            (d / ".credentials.json").write_text("{}", encoding="utf-8")
+            (hw / "state" / ("usage_" + hashlib.md5(str(d).encode("utf-8")).hexdigest()[:8] + ".json")).write_text(
+                json.dumps({"t": time.time() + 3600, "data": {"seven_day": {"utilization": pct}}}), encoding="utf-8")
+        usage_cache(tmp / "second", 97)
+        usage_cache(tmp / "third", 12)
         (hw / "alarms.md").write_text("| id | when | to | text |\n|---|---|---|---|\n"
                                       "| A05 | daily 08:10 | study | [worker] check the course page for new files |\n"
                                       "| A06 | daily 08:10 | study | [worker] [chrome] read the mailbox |\n"
@@ -2495,12 +2515,13 @@ def main():
         briefs = sorted(p.name for p in (hw / "workers").glob("*.md")) if (hw / "workers").is_dir() else []
         b5 = (hw / "workers" / "A05-20261123-0812.md").read_text(encoding="utf-8") if "A05-20261123-0812.md" in briefs else ""
         inbox_w = (hw / "inbox" / "study.md").read_text(encoding="utf-8") if (hw / "inbox" / "study.md").exists() else ""
-        check("worker row: a one-off worker is started with a brief, on the worker model, and the topic's inbox stays empty",
-              "worker started for study on the second account" in out and "-p --name study-A05" in out and "--model haiku" in out
+        check("worker row: a one-off worker is started with a brief, on the worker model, and the topic's inbox stays empty; "
+              "the first listed account at worker.max_used (97%) is passed over for the next one with room",
+              "worker started for study on the account in %s " % (tmp / "third") in out and "-p --name study-A05" in out and "--model haiku" in out
               and "check the course page" in b5 and "[worker]" not in b5.split("\n")[0].replace("[alarm A05]", "")
               and "task.md" in b5 and "deliver study" in b5 and "A05" not in inbox_w, out + err + b5[:300])
         check("worker row: [chrome] adds the browser flag and stays on the main account",
-              "study-A06" in out and "--chrome" in out and out.count("on the second account") == 1, out + err)
+              "study-A06" in out and "--chrome" in out and out.count("on the account in") == 1, out + err)
         check("worker row: over the daily limit the work waits in the topic's inbox like any alarm",
               briefs == ["A05-20261123-0812.md", "A06-20261123-0812.md"] and "[alarm A07]" in inbox_w, str(briefs) + inbox_w + out + err)
         wst = json.loads((hw / "state" / "workers.json").read_text(encoding="utf-8"))
@@ -2509,6 +2530,12 @@ def main():
         (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0}}), encoding="utf-8")
         rc, out, err = run([AL, "--fire", "A05"], env=envw)
         check("worker row: not started twice while the last one is still running", "still running" in out, out + err)
+        (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0},
+                                                    "worker": {"config_dir": [str(tmp / "second"), str(tmp / "third"), str(tmp / "nologin")]}}), encoding="utf-8")
+        usage_cache(tmp / "third", 99)
+        rc, out, err = run([AL, "--fire", "A07"], env=envw)
+        check("worker row: every listed account full or not logged in -> this account, spent last, and the line says so",
+              "worker started for study on this account (the others" in out and "-p --name study-A07" in out, out + err)
         # [worker] [codex]: mechanical rows run on config worker.codex_cmd (another agent's quota), not on claude
         (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0},
                                                     "worker": {"codex_cmd": ["codexrun", "-PromptPath", "{brief}", "-Cwd", "{cwd}"]}}), encoding="utf-8")
