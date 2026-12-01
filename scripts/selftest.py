@@ -872,7 +872,14 @@ def v8_tests(tmp, cfg):
           "You have lines 1-80 of" in out and "offset 81" in out and "PostToolUse" in out, out + err)
     rc, out, err = rp()
     check("v8 item 15: a Read that reaches the end adds nothing", out.strip() == "", out + err)
-    for cmd, expect in [("ls 20-29*/*.md | head -5", False), ("git log -- x.md | head -3", False), ("cat x.md | head -5", True)]:
+    for cmd, expect in [
+        ("ls 20-29*/*.md | head -5", False),
+        ("git log -- x.md | head -3", False),
+        ('python -c \'head=head.replace("a", "b")\' # x.md', False),
+        ("python - <<'X'\nhead = open('x.md').read()\nX", False),  # denied 11-26, 11-27, 12-01
+        ("cat x.md | head -5", True),
+        ("head -5 x.md", True),
+    ]:
         rc, out, _ = run([H / "read_whole.py"], {"tool_name": "Bash", "cwd": str(v), "tool_input": {"command": cmd}}, env)
         check("v8 item 15: shell rule is about the note itself: '%s' %s" % (cmd, "denied" if expect else "allowed"),
               ('"permissionDecision": "deny"' in out) == expect, out)
@@ -969,7 +976,8 @@ def v8_tests(tmp, cfg):
             {"hwnd": 3, "pid": 12, "title": "Google - Chrome", "cls": "Chrome_WidgetWin_1", "exe": "chrome.exe", "sid": "S1"},
             {"hwnd": 4, "pid": 13, "title": "build", "cls": "ConsoleWindowClass", "exe": "cmd.exe", "sid": "S1"},
             {"hwnd": 5, "pid": 14, "title": "Notes", "cls": "Notepad", "exe": "notepad.exe", "sid": "S2"},
-            {"hwnd": 6, "pid": 15, "title": "Mine", "cls": "Notepad", "exe": "notepad.exe", "sid": ""}]
+            {"hwnd": 6, "pid": 15, "title": "Mine", "cls": "Notepad", "exe": "notepad.exe", "sid": ""},
+            {"hwnd": 7, "pid": 16, "title": "Antigravity", "cls": "Chrome_WidgetWin_1", "exe": "antigravity.exe", "sid": "S1"}]
     c1, k1 = wl.pick(fake, "S1", keep=["report"])
     c0, k0 = wl.pick(fake, "", keep=[])
     check("windows_left: closes only this session's windows; browsers, kept titles, other sessions' and the user's own are left; consoles only listed",
@@ -2242,14 +2250,23 @@ def main():
               "claude stop ma1" in out and "claude stop mb1" not in out, out + err)
         agents.write_text(json.dumps([
             {"id": "ms1", "name": "study", "state": "stopped", "kind": "background", "cwd": str(hw / "managers" / "study"),
-             "startedAt": 1, "sessionId": "sess-m1"}]), encoding="utf-8")
+             "startedAt": 1, "sessionId": "sess-m1"},
+            {"id": "mp1", "name": "alpha", "state": "stopped", "kind": "background", "cwd": str(hw / "managers" / "alpha"),
+             "startedAt": 1, "sessionId": "sess-p1", "account": str(ccp)}]), encoding="utf-8")
+        (ccp / "jobs" / "mp1").mkdir(parents=True, exist_ok=True)
+        (ccp / "jobs" / "mp1" / "state.json").write_text(json.dumps(
+            {"respawnFlags": ["-n", "x", "--model", "opus"]}), encoding="utf-8")
         rc, out, err = run([S, "models"], env=envw)
         stm = json.loads((cdir / "jobs" / "ms1" / "state.json").read_text(encoding="utf-8"))
+        stp = json.loads((ccp / "jobs" / "mp1" / "state.json").read_text(encoding="utf-8"))
         rc2, out2, err2 = run([S, "models"], env=envw)
         check("session models: a stopped topic's respawn flags get the new model and effort, the rest kept; a second run "
               "finds nothing to change",
               stm["respawnFlags"] == ["-n", "x", "--add-dir", "v", "--model", "fable", "--effort", "high"] and stm["y"] == 2
               and "fable/high (as set)" in out2, out + err + out2 + json.dumps(stm))
+        check("session models: a topic on a second account gets its flags rewritten in that account's jobs folder "
+              "(2026-12-02: pool topics kept their old model)",
+              stp["respawnFlags"] == ["-n", "x", "--model", "sonnet", "--effort", "medium"], out + err + json.dumps(stp))
         (hw / "config.json").write_text(json.dumps(mcfg), encoding="utf-8")
         # retire: a topic whose end date passed and with nothing left leaves the list; the others stay, with the reason
         saved_routes = (hw / "routes.md").read_text(encoding="utf-8") if (hw / "routes.md").exists() else None

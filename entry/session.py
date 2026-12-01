@@ -1456,7 +1456,7 @@ def apply_models(apply=True):
         r = keep[name]
         want_l = model_args(name)
         want = _flag_pairs(want_l)
-        p = _jobs_dir() / r["id"] / "state.json"
+        p = _jobs_dir(r.get("account", "")) / r["id"] / "state.json"  # a pool topic's job lives under its account
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
         except Exception:

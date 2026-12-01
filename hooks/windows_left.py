@@ -26,7 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import home, log, mode, read_input  # noqa: E402
 
 SKIP_EXE = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "explorer.exe",
-            "claude.exe", "applicationframehost.exe", "searchhost.exe", "shellexperiencehost.exe"}
+            "claude.exe", "applicationframehost.exe", "searchhost.exe", "shellexperiencehost.exe",
+            "antigravity.exe"}  # another AI's workspace a session may start; closed by mistake 2026-12-01 08:49
 CONSOLE = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow"}
 KEEP = "windows_keep.json"
 

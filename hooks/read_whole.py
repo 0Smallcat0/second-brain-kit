@@ -23,14 +23,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import SHELL_TOOLS, add_context, find_vault, log, mode, pretool, read_input  # noqa: E402
 
 FRAGMENT = re.compile(
-    r"(^|[\s|;&(])(head|tail)\b(?!\s+-[a-zA-Z]*f)"
+    r"(^|[\s|;&(])(head|tail)\b(?!\s*[=.])(?!\s+-[a-zA-Z]*f)"
     r"|(^|[\s|;&(])sed\s+(-[a-zA-Z]*\s+)*-n\b"
     r"|-(TotalCount|Tail|Head)\b|Select-Object\s+(-First|-Last)\b|\bselect\s+(-First|-Last)\b"
     r"|(^|[\s|;&(])awk\s+['\"]?\s*NR", re.I)
 NOTE = re.compile(r"\.md\b", re.I)
 # a command that reads the content of the file named in the same pipe stage
 READER = re.compile(r"^\s*(?:[(&]\s*)?(cat|type|bat|less|more|head|tail|sed|awk|gc|get-content|"
-                    r"select-string|sls)\b", re.I)
+                    r"select-string|sls)\b(?!\s*[=.])", re.I)
 READ_DEFAULT_LINES = 2000
 
 

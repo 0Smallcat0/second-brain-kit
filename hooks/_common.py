@@ -51,11 +51,26 @@ def home():
 
 
 def read_input():
+    _heartbeat()
     try:
         raw = sys.stdin.buffer.read().decode("utf-8-sig", "replace")
         return json.loads(raw) if raw.strip() else {}
     except Exception:
         return {}
+
+
+def _heartbeat():
+    """The stamp status.py reads, also when a settings file starts the hook with python directly instead of
+    run.sh (run.sh's Python probe costs about 0.5 s per hook on Windows, measured 2026-12-02)."""
+    try:
+        st = home() / "state"
+        if st.is_dir():
+            tmp = st / ("hb.%d" % os.getpid())
+            tmp.write_text(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                       "hook": Path(sys.argv[0]).name}), encoding="utf-8")
+            os.replace(tmp, st / "hooks-heartbeat.json")
+    except Exception:
+        pass
 
 
 def config():
