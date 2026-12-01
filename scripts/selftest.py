@@ -2483,6 +2483,15 @@ def main():
         check("hand-over: a topic the user typed into (a window) hands over into its own task.md, not the main one",
               str((hb / "managers" / "study" / "task.md").resolve()) in ctx and "start a new conversation" in ctx
               and "study" not in json.loads(flag.read_text(encoding="utf-8")), out)
+        # routing paused ("inbox"): a background topic must still not tell the user to open a conversation (L1077 D4)
+        cfg_live = (hb / "config.json").read_text(encoding="utf-8")
+        (hb / "config.json").write_text(cfg_live.replace('"routing": "live"', '"routing": "inbox"'), encoding="utf-8")
+        rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="w10", cwd=str(hb / "managers" / "work")), envb)
+        (hb / "config.json").write_text(cfg_live, encoding="utf-8")
+        ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
+        check("hand-over: a background topic with routing paused hands over without asking the user to start a conversation",
+              "hand over" in ctx and "start a new conversation" not in ctx and "Say nothing about this to the user" in ctx
+              and "within 40" not in ctx and str((hb / "managers" / "work" / "task.md").resolve()) in ctx, out)
         HO = KIT / "entry" / "handover.py"
         agb = tmp / "agents-bg.json"
         row_e = {"id": "e1", "name": "entry", "kind": "background", "cwd": str(hb / "entry"), "pid": 4242,

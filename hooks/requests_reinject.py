@@ -211,8 +211,8 @@ def handover_notice(data, sid):
             pass
         add_context("UserPromptSubmit",
                     "This conversation now carries about %dk tokens (hand-over threshold %dk). After answering "
-                    "this message, hand over: update %s (create it if missing; top section \"Now\" within 40 "
-                    "lines: decisions still in force with the user's words and dates, work half done, background "
+                    "this message, hand over: update %s (create it if missing; top section \"Now\": "
+                    "decisions still in force with the user's words and dates, work half done, background "
                     "jobs and their output paths, next steps and dates; finished items one line each under "
                     "\"Closed\", the long text appended to task-archive.md next to it). %s The user's words are "
                     "saved in %s. Say nothing about this to the user and do not ask them to open anything: once "
@@ -233,9 +233,13 @@ def handover_notice(data, sid):
         where = "task.md in this folder"
         close = ("Then tell the user, in one line in their language, to start a new conversation in the "
                  "same folder and say \"continue\"; the new one reads task.md and that file.")
+    if in_background():
+        # nobody is at a window to start one: the user is not asked to do anything (L1077 D4)
+        close = ("Say nothing about this to the user and do not ask them to open anything: this conversation "
+                 "goes on after compaction, and the next one of this name reads the file by itself.")
     add_context("UserPromptSubmit",
                 "This conversation now carries about %dk tokens (hand-over threshold %dk). After answering "
-                "this message, hand over: update %s (top section \"Now\" within 40 lines: "
+                "this message, hand over: update %s (top section \"Now\": "
                 "decisions still in force with the user's words and dates, work half done, next steps; "
                 "finished items one line each under \"Closed\", the long text appended to task-archive.md "
                 "next to it). %s The user's words are saved in %s. %s"
