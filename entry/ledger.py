@@ -40,7 +40,8 @@ LAZY = {"done", "ok", "okay", "fine", "yes", "完成", "做完", "好了", "沒�
 # action was done while the person still waited for an answer (a professor's mail: the portal step was
 # done, no reply drafted). Such an item gets REPLY_NOTE when it is made, and closing it as done needs
 # the evidence to say where the reply is or why none is owed.
-MESSAGE = re.compile(r"(?i)\b(e-?mail|gmail|mail|LINE|Fiverr|buyer)\b|來信|寄來|信箱")
+# LINE (the app) is matched in capitals only: the word "line" ("one line to the entry") gave 52 of 129 notes (12-01)
+MESSAGE = re.compile(r"(?i)\b(e-?mail|gmail|mail|(?-i:LINE)|Fiverr|buyer)\b|來信|寄來|信箱")
 REPLIED = re.compile(r"(?i)repl(y|ied)|draft|回信|回覆|草稿|不用回|不需回")
 REPLY_NOTE = ("reply: if the sender waits for an answer, a reply draft in that thread (read back) and the "
               "user's to-do row are part of done; if none is owed, the closing evidence says why")
@@ -321,7 +322,8 @@ def cmd_close(status, args):
             sys.exit("%s belongs to %s (%s): you hold one part of it. Tick your inbox line, write your evidence in "
                      "your task.md and tell %s or the entry (send.py %s \"%s part done: <evidence>\"); only %s or "
                      "the entry closes it." % (it[0], owner, it[1], owner, owner, it[0], owner))
-        if status != "dropped" and REPLY_NOTE in it[3] and not REPLIED.search(ev):
+        if (status != "dropped" and REPLY_NOTE in it[3] and MESSAGE.search(it[3].replace(REPLY_NOTE, ""))
+                and not REPLIED.search(ev)):  # a note the old pattern gave for the word "line" no longer blocks
             sys.exit("%s is about a message from a person: say in the evidence where the reply draft is "
                      "(read back) or why no reply is owed (e.g. 'no reply owed: bank notice')" % it[0])
         it[1], it[4] = status, ev

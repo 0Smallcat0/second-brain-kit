@@ -1568,6 +1568,22 @@ def main():
         check("ledger: a mail item whose text already covers the reply gets no note",
               rc == 0 and "a reply draft in that thread" not in [x for x in (home / "ledger.md").read_text(encoding="utf-8").splitlines() if out.strip() in x][0], out + err)
         run([L, "done", out.strip(), "--evidence", "note written in 61-01"], env=env)
+        # 12-01: the word "line" ("one line to the entry") matched LINE the app: 52 of 129 notes on a real tracker
+        rc, out, err = run([L, "add", "weekly review; one line to the entry"], env=env)
+        lw = out.strip()
+        rc2, out2, err2 = run([L, "add", "answer the LINE message from the landlord"], env=env)
+        rows = (home / "ledger.md").read_text(encoding="utf-8").splitlines()
+        check("ledger: the word 'line' gets no reply note; a LINE message does",
+              rc == 0 and rc2 == 0 and "a reply draft in that thread" not in [x for x in rows if lw in x][0]
+              and "a reply draft in that thread" in [x for x in rows if out2.strip() in x][0], out + err + out2 + err2)
+        lp = home / "ledger.md"
+        lp.write_text(lp.read_text(encoding="utf-8").replace(
+            "weekly review; one line to the entry", "weekly review; one line to the entry; reply: if the sender waits for "
+            "an answer, a reply draft in that thread (read back) and the user's to-do row are part of done; if none is "
+            "owed, the closing evidence says why"), encoding="utf-8")
+        rc, out, err = run([L, "done", lw, "--evidence", "review files opened, 9 steps"], env=env)
+        check("ledger: an item the old pattern noted for the word 'line' closes without reply evidence", rc == 0, out + err)
+        run([L, "drop", out2.strip(), "--evidence", "test item"], env=env)
         (home / "alarms.md").write_text(
             "| id | when | to | text |\n|---|---|---|---|\n"
             "| A01 | daily 21:00 | entry | review the ledger |\n"
