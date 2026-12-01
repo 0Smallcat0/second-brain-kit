@@ -91,7 +91,9 @@ def main():
             parts.append("Inbox from the entry (%d new). Move each into task.md, then tick it "
                          "in the inbox file:\n%s" % (len(inbox), "\n".join(inbox)))
         parts.append("task.md has %d open items. Report results to the entry (ledger.py done ... --evidence, "
-                     "and SendMessage to \"entry\" if it is running), never to the user directly." % len(tasks))
+                     "and SendMessage to \"entry\" if it is running; if SendMessage does not find it, this session "
+                     "runs on another account: python \"%s\" push entry \"<one line>\"), never to the user directly."
+                     % (len(tasks), home() / "bin" / "session.py"))
     else:
         ledger = home() / "ledger.md"
         n, done = 0, []

@@ -263,13 +263,14 @@ def replace(name, old):
     src = transcript(old["sessionId"])
     out = d / ("old-%s-words.md" % old["id"])
     n = words(src, out) if src else 0
-    session.run_claude(["stop", old["id"]], timeout=60)
+    acct = old.get("account", "")  # the row's account: its stop, rm and cloud row are there
+    session.run_claude(["stop", old["id"]], timeout=60, account=acct)
     for _ in range(30):
         if not session.find(name):
             break
         time.sleep(2)
-    session.archive_cloud(old["id"])  # its row in the Claude app would stay as a second, "Offline" one
-    session.run_claude(["rm", old["id"]], timeout=60)
+    session.archive_cloud(old["id"], acct)  # its row in the Claude app would stay as a second, "Offline" one
+    session.run_claude(["rm", old["id"]], timeout=60, account=acct)
     first = ("You take over from the earlier conversation %s of this session (its transcript is kept; "
              "claude --resume %s finds it). Read task.md and %s first (the user's words and the last "
              "replies), then carry on with what task.md lists as open; if nothing is open, stop and wait."

@@ -81,8 +81,9 @@ def check_file(tool, inp, cwd):
         path = path.resolve()
     except Exception:
         return
-    claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").resolve()
-    if path.name in CLAUDE_FILES and norm(path).startswith(norm(claude_home)):
+    # this session's account folder and, for a session the kit started on another account, the home one
+    homes = [Path(os.environ.get(k) or Path.home() / ".claude").resolve() for k in ("CLAUDE_CONFIG_DIR", "SBK_HOME_CONFIG_DIR")]
+    if path.name in CLAUDE_FILES and any(norm(path).startswith(norm(h)) for h in homes):
         return decide("This changes how every Claude session behaves: " + path.name)
     vault = find_vault(path.parent if path.parent.exists() else cwd)
     if not vault:

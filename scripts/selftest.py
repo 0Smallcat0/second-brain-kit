@@ -1938,6 +1938,84 @@ def main():
                             % str(KIT / "entry")], env=envr)
         check("session list: a fresh start removes the topic's dead row from the list",
               "claude --bg" in out and "claude rm s_dead" in out, out + err)
+        # sessions on two accounts (the entry on the home account, topics wherever there is room): each account's background
+        # service lists, stops, removes and messages only its own sessions, so every row carries its account
+        import hashlib
+        ccp = tmp / "poolcc"
+        ccp.mkdir(exist_ok=True)
+        (ccp / ".credentials.json").write_text("{}", encoding="utf-8")
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(ccp / "projects"), str(ccr / "projects")], capture_output=True)
+        else:
+            os.symlink(str(ccr / "projects"), str(ccp / "projects"))
+        ccq = tmp / "lonecc"  # logged in, but its own projects folder: a resume there would not find the conversation
+        (ccq / "projects").mkdir(parents=True, exist_ok=True)
+        (ccq / ".credentials.json").write_text("{}", encoding="utf-8")
+        acfg = json.loads((hw / "config.json").read_text(encoding="utf-8"))
+
+        def usage(cc, pct):
+            f = hw / "state" / ("usage_" + hashlib.md5(str(Path(cc)).encode("utf-8")).hexdigest()[:8] + ".json")
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"t": time.time() + 3600, "data": {"seven_day": {"utilization": pct}}}), encoding="utf-8")
+        (hw / "config.json").write_text(json.dumps(dict(acfg, session_account={
+            "config_dir": [str(ccq), str(ccp)], "max_used": 90, "home": ["entry"], "home_max_used": 90})), encoding="utf-8")
+        usage(ccr, 50)
+        usage(ccp, 10)
+        agents.write_text("[]", encoding="utf-8")
+        imp = "import sys; sys.path.insert(0, %r); import session; " % str(KIT / "entry")
+        rc, out, err = run(["-c", imp + "print(session.accounts()); print(session.open_session('study'))"], env=envr)
+        check("accounts: a topic starts on the other account while it has room; an account without the shared "
+              "projects folder is not used",
+              "lonecc" not in (out.splitlines() or [""])[0] and "poolcc" in (out.splitlines() or [""])[0]
+              and "[account poolcc]" in out and "on poolcc" in out, out + err)
+        rc, out, err = run(["-c", imp + "print(session.open_session('entry'))"], env=envr)
+        check("accounts: the entry always starts on the home account", "claude --bg" in out and "[account" not in out, out + err)
+        usage(ccp, 95)
+        rc, out, err = run(["-c", imp + "print(session.open_session('study'))"], env=envr)
+        check("accounts: the other account past max_used -> the topic starts at home",
+              "claude --bg" in out and "[account" not in out, out + err)
+        usage(ccr, 92)
+        rc, out, err = run(["-c", imp + "print(session.open_session('study')); print(session.open_session('entry'))"], env=envr)
+        check("accounts: both past their limit -> the topic waits (home keeps its rest for the entry); the entry starts",
+              "CAP: every account is at its limit" in out and out.count("claude --bg") == 1 and out.splitlines()[-1] == "0",
+              out + err)
+        usage(ccr, 50)
+        usage(ccp, 10)
+        # an idle topic on home gets work while the other account has room: it moves (stop on home, resume there)
+        agents.write_text(json.dumps([
+            {"pid": 7, "id": "s_home", "name": "study", "status": "idle", "state": "idle", "kind": "background",
+             "cwd": str(hw / "managers" / "study"), "startedAt": 1, "sessionId": "worked", "account": ""},
+            {"pid": 8, "id": "x_pool", "name": "work", "status": "idle", "state": "idle", "kind": "background",
+             "cwd": str(hw / "managers" / "work"), "startedAt": 2, "sessionId": "dup", "account": str(ccp)},
+            {"id": "x_old", "name": "work", "state": "stopped", "kind": "background",
+             "cwd": str(hw / "managers" / "work"), "startedAt": 1, "sessionId": "nostart", "account": str(ccp)}]),
+            encoding="utf-8")
+        rc, out, err = run(["-c", imp + "print(session.deliver('study', 'move test', 'ALARM'))"], env=envr)
+        check("accounts: an idle topic on the wrong account moves when work arrives: stop there, resume on the "
+              "other account with the work as its message",
+              "moving study from home to poolcc" in out and "claude stop s_home" in out and "[account" not in
+              ([l for l in out.splitlines() if "claude stop s_home" in l] or ["[account"])[0]
+              and "--resume worked --bg" in out and "moved from home" in out
+              and ([l for l in out.splitlines() if "--resume worked" in l] or [""])[0].endswith("[account poolcc]")
+              and "claude rm s_home" in out and out.strip().endswith("opened"), out + err)
+        rc, out, err = run(["-c", imp + "print(session.push('work', 'hi')); print('\\n'.join(session.prune()))"], env=envr)
+        check("accounts: the courier and the prune run on the row's account",
+              any("claude -p --model haiku" in l and l.endswith("[account poolcc]") for l in out.splitlines())
+              and any("claude rm x_old" in l and l.endswith("[account poolcc]") for l in out.splitlines()), out + err)
+        # session.py run by a worker that another script put on the other account (no SBK_HOME_CONFIG_DIR):
+        # home comes from session_account.home_dir, so the entry is still started at home
+        (hw / "config.json").write_text(json.dumps(dict(acfg, session_account={
+            "config_dir": [str(ccp)], "home_dir": str(ccr), "home": ["entry"]})), encoding="utf-8")
+        agents.write_text("[]", encoding="utf-8")
+        rc, out, err = run(["-c", imp + "print(session.open_session('entry'))"], env=dict(envr, CLAUDE_CONFIG_DIR=str(ccp)))
+        check("accounts: session.py inside a run on the other account still starts the entry at home (home_dir)",
+              "claude --bg" in out and "[account" not in out, out + err)
+        rc, out, err = run(["-c", imp + "print(session.intro('work'))"], env=envr)
+        check("accounts: the start message tells a topic how to reach the entry from another account",
+              "push entry" in out, out + err)
+        (hw / "config.json").write_text(json.dumps(acfg), encoding="utf-8")
+        for f in (hw / "state").glob("usage_*.json"):
+            f.unlink()
         (hw / "routes.md").unlink()
         # start line: <SBK_HOME>/local/start_line.py's first printed line is added to every start message
         (hw / "local").mkdir(exist_ok=True)
@@ -2092,8 +2170,8 @@ def main():
         asrc = (KIT / "entry" / "alarm.py").read_text(encoding="utf-8")
         ssrc = (KIT / "entry" / "session.py").read_text(encoding="utf-8")
         check("cloud list: a renewal and a resume archive the old cloud row before `claude rm`; every live tick tidies the list",
-              hsrc.index("session.archive_cloud(old[\"id\"])") < hsrc.index('session.run_claude(["rm", old["id"]]')
-              and ssrc.index('archive_cloud(old["id"])') < ssrc.index('run_claude(["rm", old["id"]]')
+              hsrc.index("session.archive_cloud(old[\"id\"]") < hsrc.index('session.run_claude(["rm", old["id"]]')
+              and ssrc.index('archive_cloud(old["id"]') < ssrc.index('run_claude(["rm", old["id"]]')
               and "session.cloud_tidy(quiet=True)" in asrc, "")
         (hw / "routes.md").unlink()
         ag(("study", "idle"))

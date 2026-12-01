@@ -55,6 +55,10 @@ conversation, same ID when Claude Code can) instead of starting a second empty c
 `claude respawn <id>` also restarts a stopped session with its conversation but takes no message, so it is
 not used for delivery.
 
+Sessions may run on more than one of the user's accounts (config.json "session_account", see account_for):
+the entry stays on the home account, topics go to the other account while it has room. Each row carries its
+account and every command about it (stop, rm, resume, the courier, the cloud list) runs on that account.
+
 A session can be given its model and effort (config.json "session_models", see model_args), its
 permission mode ("permission_modes", see permission_mode), and the kit's hooks without installing them
 for every conversation ("session_hooks", see settings_arg).
@@ -221,9 +225,18 @@ def workers_file():
     return send.home() / "state" / "workers.json"
 
 
-def plan_used(cfg_dir):
+def _used(data, now):
+    pct = float(data["seven_day"]["utilization"])
+    five = data.get("five_hour") if now else None
+    if isinstance(five, dict) and five.get("utilization") is not None:
+        pct = max(pct, float(five["utilization"]))  # a Pro account's 5-hour window runs out long before its week
+    return pct
+
+
+def plan_used(cfg_dir, now=False):
     """Percent of the 7-day plan limit used by the account logged in at config folder CFG_DIR, or None when
-    it cannot be read (no network, an API key login). Same endpoint and cache files (180 s) as usage_warn."""
+    it cannot be read (no network, an API key login). now=True: the higher of that and the 5-hour window
+    (for a one-off run that needs room now). Same endpoint and cache files (180 s) as usage_warn."""
     import hashlib
     import urllib.request
     d = Path(cfg_dir)
@@ -231,7 +244,7 @@ def plan_used(cfg_dir):
     try:
         c = json.loads(cache.read_text(encoding="utf-8"))
         if time.time() - c.get("t", 0) < 180:
-            return float(c["data"]["seven_day"]["utilization"])
+            return _used(c["data"], now)
     except Exception:
         pass
     if dry():
@@ -243,7 +256,7 @@ def plan_used(cfg_dir):
         data = json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps({"t": time.time(), "data": data}), encoding="utf-8")
-        return float(data["seven_day"]["utilization"])
+        return _used(data, now)
     except Exception:
         return None
 
@@ -251,7 +264,8 @@ def plan_used(cfg_dir):
 def worker_account(w):
     """Config folder a claude worker runs in: the first of config worker.config_dir (one folder or a list,
     in the order the user wants them spent) that is logged in and under worker.max_used percent (default 95)
-    of its weekly limit; None = this account, which is spent last. Usage that cannot be read counts as room."""
+    of its weekly limit and of its 5-hour window; None = this account, which is spent last. Usage that cannot
+    be read counts as room."""
     dirs = w.get("config_dir")
     dirs = [dirs] if isinstance(dirs, str) else dirs if isinstance(dirs, list) else []
     try:
@@ -261,7 +275,7 @@ def worker_account(w):
     for d in dirs:
         if not isinstance(d, str) or not d.strip() or not (Path(d) / ".credentials.json").exists():
             continue
-        pct = plan_used(d)
+        pct = plan_used(d, now=True)
         if pct is None or pct < cap:
             return d
     return None
@@ -336,10 +350,8 @@ def worker(name, row_id, text, now=None):
     if c.get("vault"):
         args += ["--add-dir", c["vault"]]
     args += ["--", "Read %s in full and carry it out to the end. Work autonomously." % brief]
-    env = child_env(name)
     other = worker_account(w) if not chrome and not codex else None
-    if other:
-        env["CLAUDE_CONFIG_DIR"] = str(other)
+    env = account_env(child_env(name), str(other) if other else "")  # "" = home, also from a session on another account
     if other or chrome:  # a token or key in the environment would override that login / disable the extension
         env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
         env.pop("ANTHROPIC_API_KEY", None)
@@ -505,6 +517,112 @@ def child_env(name=None):
     return gate(env, name)
 
 
+# Sessions on more than one account (config.json "session_account": {"config_dir": ["<config folder of another
+# account the user owns>", ...], "max_used": 90, "home": ["entry"]}). Each account runs its own background
+# service: `claude agents`, stop, rm, resume and the courier's SendMessage only reach sessions of the account
+# whose CLAUDE_CONFIG_DIR they run with (measured 12-01, L1043). So every row carries its account ("" = home,
+# the account the kit runs on) and every command about a row runs with that account's folder. New starts go to
+# the first listed account under max_used percent of its weekly limit, else home; the names in "home" (the
+# entry the user talks to in his app) always start at home. An idle session on the wrong account moves (stop +
+# resume there) when work next arrives for it, so a move never cuts a turn and costs no extra one.
+
+def _home_cfg():
+    """Config folder of the home account ("" = Claude Code's default). A session started on another account
+    carries SBK_HOME_CONFIG_DIR, so session.py run inside it still knows home (its CLAUDE_CONFIG_DIR is the other);
+    session_account "home_dir" says it for a run started elsewhere (a worker another script put on that account)."""
+    if "SBK_HOME_CONFIG_DIR" in os.environ:
+        return os.environ["SBK_HOME_CONFIG_DIR"]
+    sa = _sa()
+    if isinstance(sa.get("home_dir"), str):
+        return sa["home_dir"]
+    return os.environ.get("CLAUDE_CONFIG_DIR", "")
+
+
+def account_dir(acct=""):
+    return Path(acct or _home_cfg() or Path.home() / ".claude")
+
+
+def account_env(env, acct=""):
+    """ENV made to run claude on account ACCT ("" = home)."""
+    home = _home_cfg()
+    env["SBK_HOME_CONFIG_DIR"] = home
+    target = acct or home
+    if target:
+        env["CLAUDE_CONFIG_DIR"] = target
+    else:
+        env.pop("CLAUDE_CONFIG_DIR", None)
+    if acct:  # a token or key in the environment would override that folder's own login
+        env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        env.pop("ANTHROPIC_API_KEY", None)
+    return env
+
+
+def _sa():
+    s = cfg().get("session_account")
+    return s if isinstance(s, dict) else {}
+
+
+def _real(p):
+    try:
+        return os.path.normcase(os.path.realpath(str(p)))
+    except Exception:
+        return os.path.normcase(str(p))
+
+
+def accounts():
+    """"" (home) first, then each session_account.config_dir that is another folder, is logged in and shares
+    home's projects folder (a link to it): `claude --resume` on another account finds the conversation only there."""
+    dirs = _sa().get("config_dir")
+    dirs = [dirs] if isinstance(dirs, str) else dirs if isinstance(dirs, list) else []
+    out, home = [""], _norm(account_dir(""))
+    proj = _real(account_dir("") / "projects")
+    for d in dirs:
+        if (isinstance(d, str) and d.strip() and d not in out and _norm(d) != home
+                and (Path(d) / ".credentials.json").exists() and _real(Path(d) / "projects") == proj):
+            out.append(d)
+    return out
+
+
+def acct_label(acct):
+    return Path(acct).name if acct else "home"
+
+
+def home_only(name):
+    h = _sa().get("home", ["entry"])
+    return name in h if isinstance(h, list) else name == "entry"
+
+
+def account_for(name):
+    """The account a start or resume of NAME uses now: the first other account under max_used (default 90)
+    percent of its week, else home; None = wait (home is past "home_max_used": its rest is kept for the names
+    in "home"; last week main reached 99% on Sunday evening and the entry, on main, would have stopped too)."""
+    if home_only(name):
+        return ""
+    sa = _sa()
+    try:
+        cap = float(sa.get("max_used", 90))
+    except (TypeError, ValueError):
+        cap = 90.0
+    for d in accounts()[1:]:
+        pct = plan_used(d)
+        if pct is None or pct < cap:
+            return d
+    try:
+        keep = float(sa["home_max_used"]) if len(accounts()) > 1 and sa.get("home_max_used") is not None else None
+    except (TypeError, ValueError):
+        keep = None
+    if keep is not None:
+        pct = plan_used(account_dir(""))
+        if pct is not None and pct >= keep:
+            return None
+    return ""
+
+
+def projects_dirs():
+    """Where the transcripts are: home's projects folder, which every account in accounts() shares."""
+    return [account_dir("") / "projects"]
+
+
 def display(name):
     """The name a session shows in the user's session list: routes.md section "## Names in the session list",
     a table | session | shown as |, in the user's language. The folder name stays the id everywhere else
@@ -558,31 +676,38 @@ def rows_all():
     """Every kit session `claude agents --json --all` lists, alive or not:
     [{name, id, status, state, alive, kind, startedAt, sessionId}]. pid and status exist only while the
     process is alive; a finished conversation whose process the supervisor stopped is still a row."""
-    raw = None
+    raws = []
     fake = os.environ.get("SBK_AGENTS_JSON")
-    try:
-        if fake:
-            raw = Path(fake).read_text(encoding="utf-8")
-        elif exe():
-            raw = subprocess.run([exe(), "agents", "--json", "--all"], capture_output=True, text=True,
-                                 encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL,
-                                 env=child_env()).stdout
-    except Exception:
-        raw = None
-    try:
-        rows = json.loads(raw) if raw else []
-    except Exception:
-        rows = []
+    if fake:  # tests: one file; a row's "account" field says which account lists it
+        try:
+            raws.append((None, Path(fake).read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    elif exe():
+        for acct in accounts():  # each account's background service lists only its own sessions
+            try:
+                raws.append((acct, subprocess.run([exe(), "agents", "--json", "--all"], capture_output=True, text=True,
+                                                  encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL,
+                                                  env=account_env(child_env(), acct)).stdout))
+            except Exception:
+                pass
     root = _norm(send.home())
     out = []
-    for r in rows if isinstance(rows, list) else []:
-        if not r.get("name"):
-            continue
-        if not _norm(r.get("cwd", "")).startswith(root):
-            continue  # a session of the user's own with the same name elsewhere is not ours
-        out.append({"name": _owner(r.get("cwd", "")) or r["name"], "title": r["name"], "id": r.get("id") or r.get("sessionId", "")[:8], "status": r.get("status", ""),
-                    "state": r.get("state", ""), "alive": bool(r.get("pid")),
-                    "kind": r.get("kind", ""), "startedAt": r.get("startedAt", 0), "sessionId": r.get("sessionId", "")})
+    for acct, raw in raws:
+        try:
+            rows = json.loads(raw) if raw else []
+        except Exception:
+            rows = []
+        for r in rows if isinstance(rows, list) else []:
+            if not r.get("name"):
+                continue
+            if not _norm(r.get("cwd", "")).startswith(root):
+                continue  # a session of the user's own with the same name elsewhere is not ours
+            out.append({"name": _owner(r.get("cwd", "")) or r["name"], "title": r["name"], "id": r.get("id") or r.get("sessionId", "")[:8], "status": r.get("status", ""),
+                        "state": r.get("state", ""),
+                        "alive": bool(r.get("pid")) and (r.get("id") or r.get("sessionId", "")[:8]) not in _STOPPED_IDS,
+                        "kind": r.get("kind", ""), "startedAt": r.get("startedAt", 0), "sessionId": r.get("sessionId", ""),
+                        "account": (r.get("account") or "") if acct is None else acct})
     return out
 
 
@@ -592,9 +717,8 @@ def running():
 
 
 def _has_transcript(sid):
-    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
     try:
-        return any(f.stat().st_size > 5000 for f in base.glob("*/%s.jsonl" % sid))
+        return any(f.stat().st_size > 5000 for base in projects_dirs() for f in base.glob("*/%s.jsonl" % sid))
     except Exception:
         return False
 
@@ -637,8 +761,8 @@ def prune(rows=None, apply=True, name=None):
         if name and r["name"] != name:
             continue
         if apply:
-            archive_cloud(r["id"])  # before rm: the bridge id is read from the job that rm removes
-            run_claude(["rm", r["id"]], timeout=60)
+            archive_cloud(r["id"], r.get("account", ""))  # before rm: the bridge id is read from the job rm removes
+            run_claude(["rm", r["id"]], timeout=60, account=r.get("account", ""))
         said.append("%s %s (%s): an older row of the same topic, removed from the list (transcript kept)%s"
                     % (r["name"], r["id"], r["state"] or "-", "" if apply else " (dry run)"))
     return said
@@ -690,9 +814,8 @@ def find(name, rows=None):
 
 
 def _last_active(r):
-    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
     try:
-        return max([f.stat().st_mtime for f in base.glob("*/%s.jsonl" % r["sessionId"])] or [0])
+        return max([f.stat().st_mtime for base in projects_dirs() for f in base.glob("*/%s.jsonl" % r["sessionId"])] or [0])
     except Exception:
         return 0
 
@@ -766,8 +889,9 @@ def intro(name, first=""):
     txt = ("You are %s of second-brain-kit, started in the background. Follow this folder's CLAUDE.md: check the "
            "notes first (including the 和 AI 協作 note), read task.md (and the newest old-*-words.md here, if any), take the unticked lines of your inbox "
            "(the start-up notice shows them), do the work, close tracker items with evidence and report back to "
-           "the entry (SendMessage to \"%s\" if it is running). Ask no questions: write what only the user can "
-           "do as CLAUDE.md says." % (who, display("entry")))
+           "the entry (SendMessage to \"%s\" if it is running; if SendMessage does not find it, this session runs "
+           "on another account: python \"%s\" push entry \"<one line>\"). Ask no questions: write what only the "
+           "user can do as CLAUDE.md says." % (who, display("entry"), Path(__file__).resolve()))
     line = start_line()
     if line:
         txt += " " + line
@@ -862,14 +986,16 @@ def count_wake(st, name, now):
     wakes_file().write_text(json.dumps(st, indent=1), encoding="utf-8")
 
 
-def run_claude(args, cwd=None, timeout=300, name=None):
+def run_claude(args, cwd=None, timeout=300, name=None, account=""):
+    """Run claude ARGS on ACCOUNT ("" = home; see account_env)."""
     if dry():
         shown = [a if (len(a) < 60 or (i and args[i - 1] == "--allowedTools")) else a[:57] + "..." for i, a in enumerate(args)]
-        print("dry run: claude" + (" (%s)" % exe() if cfg().get("claude_path") else "") + " " + " ".join(shown))
+        print("dry run: claude" + (" (%s)" % exe() if cfg().get("claude_path") else "") + " " + " ".join(shown)
+              + (" [account %s]" % acct_label(account) if account else ""))
         return 0, ""
     r = subprocess.run([exe()] + args, cwd=str(cwd) if cwd else None, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=child_env(name))
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=account_env(child_env(name), account))
     return r.returncode, (r.stdout or "") + (r.stderr or "")
 
 
@@ -878,6 +1004,9 @@ def run_claude(args, cwd=None, timeout=300, name=None):
 # from that list alone and went over max_sessions (7 of 6, 2026-11-26).
 _OPENED = set()
 _STOPPED = set()
+# Rows this process stopped: the list may still show their pid a moment after `claude stop`, and a move
+# (stop on one account, resume on the other) right after would find no stopped row and start an empty one.
+_STOPPED_IDS = set()
 
 
 def stop(name, rows=None):
@@ -892,11 +1021,12 @@ def stop(name, rows=None):
             handover.words(src, folder(name) / ("old-%s-words.md" % r["id"]))
     except Exception:
         pass
-    run_claude(["stop", r["id"]], timeout=60)
+    run_claude(["stop", r["id"]], timeout=60, account=r.get("account", ""))
     # `claude stop` archives the conversation's cloud row, and the topic vanished from the Claude app sidebar
     # although it was its only row; the user clicks into topics from there, so the row comes back (Offline)
-    unarchive_cloud(r["id"])
+    unarchive_cloud(r["id"], r.get("account", ""))
     _STOPPED.add(name)
+    _STOPPED_IDS.add(r["id"])
     _OPENED.discard(name)
     print("stopped %s %s (its conversation is kept; the user's words are in old-%s-words.md)" % (name, r["id"], r["id"]))
     return True
@@ -1088,22 +1218,31 @@ def _launch(name, c, d, first, text, fresh, allrows):
     common += model_args(name)
     if c.get("vault"):
         common += ["--add-dir", c["vault"]]
+    acct = account_for(name)
+    if acct is None:
+        print("CAP: every account is at its limit (the home account keeps its rest for %s); %s waits in its inbox "
+              "until one resets (the alarm tick retries)" % (", ".join(_sa().get("home") or ["entry"]), name))
+        return 3
+    where = " on %s" % acct_label(acct) if acct or len(accounts()) > 1 else ""
     if old:
         msg = text if text is not None else (first or "Your inbox has new work.")
         note_sent(name, msg)
-        rc, out = run_claude(["--resume", old["sessionId"], "--bg", "-n", display(name)] + common + ["--", msg], cwd=d, timeout=120, name=name)
+        # on another account than the row's: the conversation moves (transcripts are shared, the row is per account)
+        rc, out = run_claude(["--resume", old["sessionId"], "--bg", "-n", display(name)] + common + ["--", msg], cwd=d,
+                             timeout=120, name=name, account=acct)
         if rc == 0 or dry():
             _OPENED.add(name)
             _STOPPED.discard(name)
             # a resumed background conversation is a new row with a new id; the old row would stay in the
             # user's list as a second one for the same topic (its transcript stays either way)
-            archive_cloud(old["id"])  # before rm: the bridge id is read from the job that rm removes
-            run_claude(["rm", old["id"]], timeout=60)
-            print("resumed %s %s (its earlier conversation continues)" % (name, old["id"]))
+            archive_cloud(old["id"], old.get("account", ""))  # before rm: the bridge id is read from the job rm removes
+            run_claude(["rm", old["id"]], timeout=60, account=old.get("account", ""))
+            moved = " (moved from %s)" % acct_label(old.get("account", "")) if old.get("account", "") != acct else ""
+            print("resumed %s %s%s%s (its earlier conversation continues)" % (name, old["id"], where, moved))
             for r in allrows:  # the topic's other dead rows are older than the one continued
                 if r["name"] == name and not r["alive"] and r["id"] and r is not old:
-                    archive_cloud(r["id"])
-                    run_claude(["rm", r["id"]], timeout=60)
+                    archive_cloud(r["id"], r.get("account", ""))
+                    run_claude(["rm", r["id"]], timeout=60, account=r.get("account", ""))
                     print("%s %s (%s): an older row of the same topic, removed from the list (transcript kept)"
                           % (name, r["id"], r["state"] or "-"))
             return 0
@@ -1117,26 +1256,28 @@ def _launch(name, c, d, first, text, fresh, allrows):
     msg = text if text is not None else intro(name, first)
     note_sent(name, msg)
     args = ["--bg", "-n", display(name)] + common + ["--", msg]
-    rc, out = run_claude(args, cwd=d, timeout=120, name=name)
+    rc, out = run_claude(args, cwd=d, timeout=120, name=name, account=acct)
     m = re.search(r"backgrounded\W+([0-9a-f]{6,})", out)
     if rc != 0 and not dry():
         print("open failed for %s: %s" % (name, out.strip()[-300:]))
         return 4
     _OPENED.add(name)
     _STOPPED.discard(name)
-    print("opened %s %s" % (name, m.group(1) if m else ""))
+    if m:
+        _STOPPED_IDS.discard(m.group(1))
+    print("opened %s %s%s" % (name, m.group(1) if m else "", where))
     # the new conversation replaces the topic's dead rows (a resume that failed, a fresh start): remove them now,
     # the new row is listed only some seconds later, so the tick's prune would keep one of them until then
     for r in allrows:
         if r["name"] == name and not r["alive"] and r["id"]:
-            archive_cloud(r["id"])
-            run_claude(["rm", r["id"]], timeout=60)
+            archive_cloud(r["id"], r.get("account", ""))
+            run_claude(["rm", r["id"]], timeout=60, account=r.get("account", ""))
             print("%s %s (%s): an older row of the same topic, removed from the list (transcript kept)"
                   % (name, r["id"], r["state"] or "-"))
     return 0
 
 
-def push(name, text):
+def push(name, text, rows=None):
     """Deliver text into the running session NAME via one tiny claude -p run. Returns True if sent."""
     target = _norm(folder(name))
     prompt = ("You only carry a note between two of this user's own Claude Code sessions on this machine. "
@@ -1149,10 +1290,12 @@ def push(name, text):
         return False
     st = send.home() / "state"
     st.mkdir(parents=True, exist_ok=True)
+    # SendMessage reaches only sessions of the account it runs on: the courier runs on the target's account
+    r = find(name, rows) if rows is not None else find(name)
     rc, out = run_claude(["-p", "--model", "haiku", "--output-format", "stream-json", "--verbose",
                           "--settings", COURIER_SETTINGS,
                           "--allowedTools", "ToolSearch,ListAgents,SendMessage"] + COURIER_TRIM + ["--", prompt],
-                         cwd=st, timeout=300)
+                         cwd=st, timeout=300, account=(r or {}).get("account", ""))
     if dry():
         return True
     ok = bool(re.search(r'\\?"success\\?":\s*true', out)) and "Not sent" not in out
@@ -1187,8 +1330,17 @@ def deliver(name, text, lid=None, scheduled=False, now=None):
             return "waits in the inbox: " + why
     rows = running()
     note = "New work in your inbox%s: %s" % ((" (" + lid + ")") if lid and lid != "ALARM" else "", send.ledger.clean(text))
-    if find(name, rows):
-        res = "pushed" if push(name, note) else "push failed, waits in the inbox"
+    cur = find(name, rows)
+    want = account_for(name) if cur and cur["status"] == "idle" and name not in _OPENED else ""
+    if cur and want is not None and cur["status"] == "idle" and cur.get("account", "") != want and name not in _OPENED:
+        # idle on the account it should no longer use (the pool has room again, or it is nearly spent):
+        # move it now, between two turns; the note becomes the first message there, so the move costs no turn
+        print("moving %s from %s to %s" % (name, acct_label(cur.get("account", "")), acct_label(want)))
+        stop(name, rows)
+        rows = [r for r in rows if r is not cur]
+        cur = None
+    if cur:
+        res = "pushed" if push(name, note, rows) else "push failed, waits in the inbox"
     else:
         rc = open_session(name, note)
         res = {0: "opened", 3: "waits in the inbox: session cap"}.get(rc, "waits in the inbox")
@@ -1202,14 +1354,13 @@ def rename_all(apply=True):
     Claude Code has no rename command; the list reads the name from <claude dir>/jobs/<id>/state.json
     (name, nameSource; respawnFlags keeps -n for a respawn), so that file is changed in place."""
     import ast
-    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "jobs"
     done = 0
     rows = rows_all()
     for r in rows:
         want = display(r["name"])
         if r["title"] == want:
             continue
-        p = base / r["id"] / "state.json"
+        p = _jobs_dir(r.get("account", "")) / r["id"] / "state.json"
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
         except Exception as e:
@@ -1242,13 +1393,13 @@ def rename_all(apply=True):
     return done
 
 
-def _jobs_dir():
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "jobs"
+def _jobs_dir(account=""):
+    return account_dir(account) / "jobs"  # per account (transcripts are shared, jobs are not)
 
 
-def _job_state(job_id):
+def _job_state(job_id, account=""):
     try:
-        return json.loads((_jobs_dir() / job_id / "state.json").read_text(encoding="utf-8"))
+        return json.loads((_jobs_dir(account) / job_id / "state.json").read_text(encoding="utf-8"))
     except Exception:
         return {}
 
@@ -1440,9 +1591,9 @@ class _Cloud:
     conversation (claude.ai can still show archived ones); nothing is deleted."""
     BASE = "https://api.anthropic.com"
 
-    def __init__(self):
+    def __init__(self, account=""):
         try:
-            base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+            base = account_dir(account)
             self.token = json.loads((base / ".credentials.json").read_text(encoding="utf-8"))["claudeAiOauth"]["accessToken"]
         except Exception:
             self.token = None  # macOS keeps it in the keychain: the cloud list is then left as it is
@@ -1478,24 +1629,24 @@ class _Cloud:
         return out
 
 
-def archive_cloud(job_id):
+def archive_cloud(job_id, account=""):
     """Archive the cloud row of local job JOB_ID (its bridge id is read before `claude rm` removes the job)."""
-    b = _job_state(job_id).get("bridgeSessionId")
+    b = _job_state(job_id, account).get("bridgeSessionId")
     if not b or dry() or os.environ.get("SBK_CLOUD_JSON"):
         return False
-    c = _Cloud()
+    c = _Cloud(account)
     if not c.token:
         return False
     st, _ = c.call("POST", "/v1/code/sessions/%s/archive" % b, {})
     return st in (200, 409)
 
 
-def unarchive_cloud(job_id):
+def unarchive_cloud(job_id, account=""):
     """Bring back the cloud row of local job JOB_ID after `claude stop` archived it (POST .../unarchive)."""
-    b = _job_state(job_id).get("bridgeSessionId")
+    b = _job_state(job_id, account).get("bridgeSessionId")
     if not b or dry() or os.environ.get("SBK_CLOUD_JSON"):
         return False
-    c = _Cloud()
+    c = _Cloud(account)
     if not c.token:
         return False
     st, _ = c.call("POST", "/v1/code/sessions/%s/unarchive" % b, {})
@@ -1507,35 +1658,47 @@ def cloud_tidy(apply=True, rows=None, quiet=False):
     (state.json bridgeSessionId and cwd), or, once `claude rm` removed that job, by its title being the
     topic's name or folder id. Per topic the row of the kept local conversation (running, else newest)
     stays and gets its name; every other row of that topic is archived, except one still connected (a
-    conversation that runs). Rows that are not the kit's are not touched."""
+    conversation that runs). Rows that are not the kit's are not touched. Each account has its own cloud
+    list: a topic kept on another account has no row to keep in this one (it moved; its old rows go)."""
     test = os.environ.get("SBK_CLOUD_JSON")
     if dry() and not test:
         return 0
-    c = _Cloud()
-    calls = []
-    if test:  # tests: the list from a file; calls are recorded in <file>.calls instead of sent
-        sess = json.loads(Path(test).read_text(encoding="utf-8"))
-        c.call = lambda m, pth, body=None: (calls.append([m, pth, body]), (200, None))[1]
-    else:
-        if not c.token:
-            if not quiet:
-                print("cloud list: no claude.ai sign-in file here; left as it is")
-            return 0
-        sess = c.sessions()
-        if sess is None:
-            if not quiet:
-                print("cloud list: could not be read; left as it is")
-            return 0
     rows = rows if rows is not None else rows_all()
     keep = {}
     for r in rows:
         k = keep.get(r["name"])
         if k is None or (r["alive"], r["startedAt"]) > (k["alive"], k["startedAt"]):
             keep[r["name"]] = r
-    keep_bridge = {n: _job_state(r["id"]).get("bridgeSessionId") for n, r in keep.items()}
+    done = 0
+    for acct in ([""] if test else accounts()):
+        done += _cloud_tidy_account(acct, apply, keep, quiet, test)
+    if not done and not quiet:
+        print("cloud list: one row per topic, each with its name")
+    return done
+
+
+def _cloud_tidy_account(acct, apply, keep, quiet, test):
+    c = _Cloud(acct)
+    calls = []
+    tag = "" if not acct else " [%s]" % acct_label(acct)
+    if test:  # tests: the list from a file; calls are recorded in <file>.calls instead of sent
+        sess = json.loads(Path(test).read_text(encoding="utf-8"))
+        c.call = lambda m, pth, body=None: (calls.append([m, pth, body]), (200, None))[1]
+    else:
+        if not c.token:
+            if not quiet:
+                print("cloud list%s: no claude.ai sign-in file here; left as it is" % tag)
+            return 0
+        sess = c.sessions()
+        if sess is None:
+            if not quiet:
+                print("cloud list%s: could not be read; left as it is" % tag)
+            return 0
+    here = {n for n, r in keep.items() if r.get("account", "") == acct}
+    keep_bridge = {n: _job_state(r["id"], acct).get("bridgeSessionId") for n, r in keep.items() if n in here}
     by_bridge = {}
     try:
-        for sp in _jobs_dir().glob("*/state.json"):
+        for sp in _jobs_dir(acct).glob("*/state.json"):
             try:
                 d = json.loads(sp.read_text(encoding="utf-8"))
             except Exception:
@@ -1550,11 +1713,11 @@ def cloud_tidy(apply=True, rows=None, quiet=False):
         titles[display(name)] = name
     done = 0
     by_id = {s.get("id"): s for s in sess}
-    for name in sorted(keep):  # a topic's only row archived (by `claude stop` or by hand): bring it back
+    for name in sorted(here):  # a topic's only row archived (by `claude stop` or by hand): bring it back
         s = by_id.get(keep_bridge.get(name))
         if s and s.get("status") == "archived":
-            print("cloud %s %s: its only row was archived, brought back%s"
-                  % (name, s.get("id", "")[-8:], "" if apply else " (dry run)"))
+            print("cloud%s %s %s: its only row was archived, brought back%s"
+                  % (tag, name, s.get("id", "")[-8:], "" if apply else " (dry run)"))
             if apply:
                 c.call("POST", "/v1/code/sessions/%s/unarchive" % s["id"], {})
                 s["status"] = "active"
@@ -1567,7 +1730,7 @@ def cloud_tidy(apply=True, rows=None, quiet=False):
         topic = by_bridge[sid] if sid in by_bridge else titles.get(title, "")
         if topic and topic in keep:
             mine.append((topic, s))
-    for name in keep:  # kept conversation without a known cloud row: keep that topic's newest row
+    for name in here:  # kept conversation without a known cloud row: keep that topic's newest row
         if not any(keep_bridge.get(name) == s.get("id") for t, s in mine if t == name):
             cands = [s for t, s in mine if t == name]
             if cands:
@@ -1577,28 +1740,32 @@ def cloud_tidy(apply=True, rows=None, quiet=False):
         want = display(topic)
         if keep_bridge.get(topic) == sid:
             if title != want:
-                print("cloud %s %s: %s -> %s%s" % (topic, sid[-8:], title, want, "" if apply else " (dry run)"))
+                print("cloud%s %s %s: %s -> %s%s" % (tag, topic, sid[-8:], title, want, "" if apply else " (dry run)"))
                 if apply:
                     c.call("PUT", "/v1/code/sessions/%s" % sid, {"title": want})
                 done += 1
             continue
         if s.get("connection_status") == "connected":
             continue  # a conversation that runs is never archived; the next tidy sees it again
-        print("cloud %s %s: an older row of the same topic (%s), archived%s"
-              % (topic, sid[-8:], title, "" if apply else " (dry run)"))
+        print("cloud%s %s %s: an older row of the same topic (%s), archived%s"
+              % (tag, topic, sid[-8:], title, "" if apply else " (dry run)"))
         if apply:
             c.call("POST", "/v1/code/sessions/%s/archive" % sid, {})
         done += 1
     if test:
         Path(test + ".calls").write_text(json.dumps(calls, ensure_ascii=False), encoding="utf-8")
-    if not done and not quiet:
-        print("cloud list: one row per topic, each with its name")
     return done
 
 
 def trust():
-    """Add hasTrustDialogAccepted for <SBK_HOME> to Claude Code's global config (only after the user's yes)."""
-    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    """Add hasTrustDialogAccepted for <SBK_HOME> to Claude Code's global config of every account sessions use
+    (only after the user's yes)."""
+    for acct in accounts():
+        _trust_one(acct)
+
+
+def _trust_one(acct):
+    base = acct or _home_cfg()
     cands = [Path(base) / ".claude.json"] if base else [Path.home() / ".claude.json"]
     p = next((x for x in cands if x.exists()), cands[0])
     try:
