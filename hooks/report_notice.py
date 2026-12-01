@@ -12,8 +12,10 @@ note per stretch of such steps: the next after a message to the entry, a new use
   closed   ledger.py done
   out      running a script or command that posts, uploads, submits or publishes (post*.py, upload*.ps1,
            gh pr create/merge, gh release create, git push, kaggle ... submit, npm publish, twine upload)
-  browser  a browser click or key whose action_summary says send / submit / post / publish / upload, or a file
-           upload, on a page that is not an AI chat site (consulting ChatGPT or Gemini is the AI's own work)
+  browser  a browser click or key whose action_summary says send / submit / post / publish / upload (not one that only
+           opens something), or a file upload, on a page that is not an AI chat site (consulting ChatGPT or Gemini is
+           the AI's own work; a subagent's tabs are read from its own transcript)
+A message to the entry: SendMessage to its name (with or without the list's " [ref]"), send.py or session.py push.
 Stop: such a step came after the last message to the entry in this turn -> mode block stops the turn once and asks for it;
 mode warn only writes the turn to the log.
 Only in a topic session (its folder is <SBK_HOME>/managers/<name>, not the entry's). Modes (config.json
@@ -112,7 +114,8 @@ def _browser(name, inp, urls):
         return "browser: file upload on " + (urls.get(tab) or "a page")[:80]
     if name == "computer" and inp.get("action") in CLICKS:
         said = str(inp.get("action_summary") or "") + " " + (str(inp.get("text") or "") if inp.get("action") == "key" else "")
-        if SEND.search(said) and not re.search(r"(?i)\b(draft|preview|test)\b|草稿|預覽", said):
+        # "Opens the file picker for the upload", "Opens post insights": opening something sends nothing (seen 11-30)
+        if SEND.search(said) and not re.search(r"(?i)\b(draft|preview|test)\b|草稿|預覽|^\s*open(s|ing)?\b", said):
             return "browser: " + said.strip()[:80] + " on " + (urls.get(tab) or "a page")[:60]
     return None
 
@@ -249,17 +252,40 @@ def learn_urls(rec, urls):
                                 urls[tid] = url
 
 
-# send.py run (not only named, as in grep "send.py entry" or echo): the same runner rule as OUT
-SEND_PY = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))" + RUNNER + r"\s+(?:[^\s;&|]+\s+){0,4}?[^\s;&|]*?\bsend\.py\s+[\"']?(?:%s)(?![\w-])"
+# send.py or session.py push run (not only named, as in grep "send.py entry" or echo): the same runner rule as OUT
+SEND_PY = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))" + RUNNER + r"\s+(?:[^\s;&|]+\s+){0,4}?[^\s;&|]*?\b(?:send\.py|session\.py\s+push)\s+[\"']?(?:%s)(?![\w-])"
                      % "|".join(re.escape(n) for n in sorted(ENTRY)))
+REF = re.compile(r"\s*\[[^\]]*\]\s*$")  # the " [ref]" the session list adds when two rows share a name
 
 
 def to_entry(name, inp):
-    """A message to the entry: SendMessage, or the kit's send.py."""
+    """A message to the entry: SendMessage (the name alone or with the list's " [ref]"), or the kit's send.py or
+    session.py push (seen 12-01: "入口 [0ae261]" was not counted and a turn that had told the entry looked silent)."""
     inp = inp or {}
     if name == "SendMessage":
-        return str(inp.get("to") or "").strip() in ENTRY
+        return REF.sub("", str(inp.get("to") or "")).strip() in ENTRY
     return name in SHELL_TOOLS and bool(SEND_PY.search(str(inp.get("command") or "")))
+
+
+def sub_urls(path, agent_id, urls):
+    """Add the tab addresses a subagent of this session opened: its navigate calls are in its own transcript
+    (<session>/subagents/agent-<id>.jsonl), not the parent's (seen 12-01: a consult subagent's upload on chatgpt.com
+    was named an upload on "a page"). AGENT_ID (a call made inside a subagent) picks its file and wins over the parent;
+    without one, the subagents of the last hour only fill tabs the parent never opened."""
+    d = Path(path).with_suffix("") / "subagents"
+    own = d / ("agent-%s.jsonl" % agent_id) if agent_id else None
+    try:
+        files = [own] if own and own.is_file() else \
+            [f for f in d.glob("agent-*.jsonl") if time.time() - f.stat().st_mtime < 3600]
+    except OSError:
+        return
+    sub = {}
+    for f in files:
+        for rec in tail(str(f)):
+            learn_urls(rec, sub)
+    for k, v in sub.items():
+        if agent_id or k not in urls:
+            urls[k] = v
 
 
 def tail(path, size=3000000):
@@ -474,6 +500,7 @@ def main():
             if kind == "step":
                 notes.note(_secs(ts))
         if what.startswith("browser"):
+            sub_urls(path, data.get("agent_id"), urls)
             what = classify(name, inp, urls)  # an AI chat site: the AI's own consult
             if not what:
                 return

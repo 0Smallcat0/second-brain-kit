@@ -1217,6 +1217,10 @@ def main():
         rc, out, _ = run([RN], {"hook_event_name": "Stop", "transcript_path": str(rt), "cwd": str(tdir)},
                          dict(env, SBK_MODE_REPORT_NOTICE="block"))
         check("report_notice: a message to that name counts as telling the entry", rc == 0 and out.strip() == "", out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result(), tl("a2", "SendMessage", {"to": "Front desk [0ae261]", "message": "x"}, 50)])
+        rc, out, _ = run([RN], {"hook_event_name": "Stop", "transcript_path": str(rt), "cwd": str(tdir)},
+                         dict(env, SBK_MODE_REPORT_NOTICE="block"))
+        check("report_notice: that name with the session list's ' [ref]' counts as telling the entry too", rc == 0 and out.strip() == "", out)
         if old_routes is None:
             rpath.unlink()
         else:
@@ -1238,6 +1242,8 @@ def main():
         check("report_notice: a grep for 'send.py entry' is not a message to the entry (no new note)", rc == 0 and out.strip() == "", out)
         rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "Bash", {"command": "python -X utf8 ../../bin/send.py entry \"L0995 done\""}, 60)], done)
         check("report_notice: running send.py entry is a message to the entry", rc == 0 and "ledger.py done" in out, out)
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "Bash", {"command": "python -X utf8 ../../bin/session.py push entry \"L0995 done\""}, 60)], done)
+        check("report_notice: running session.py push entry is a message to the entry", rc == 0 and "ledger.py done" in out, out)
         rc, out, _ = rn([u0], {"command": "py ../../bin/ledger.py done L0995 --evidence \"read back\""})
         check("report_notice: 'py ledger.py done' (the Windows launcher) is a closing step", rc == 0 and "ledger.py done" in out, out)
         rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), at(60, user("bot is in"))], done)
@@ -1250,6 +1256,27 @@ def main():
         check("report_notice: a file upload to GitHub Copilot chat (a consult) is not a step", rc == 0 and out.strip() == "", out)
         rc, out, _ = rn([u0, nav("n1", "https://www.kaggle.com/competitions/x/submit")], up, name="mcp__claude-in-chrome__file_upload")
         check("report_notice: a file upload on a contest page is a step", rc == 0 and "file upload" in out, out)
+        sdir = tmp / "rn" / "subagents"
+        sdir.mkdir(parents=True, exist_ok=True)
+        jl(sdir / "agent-ab12.jsonl", [nav("n1", "https://chatgpt.com/?temporary-chat=true")])
+        jl(rt, [u0])
+        rc, out, _ = run([RN], {"hook_event_name": "PostToolUse", "tool_name": "mcp__claude-in-chrome__file_upload", "tool_input": up,
+                                "tool_use_id": "now", "transcript_path": str(rt), "cwd": str(tdir), "agent_id": "ab12"}, env)
+        check("report_notice: a subagent's upload to an AI chat site (its navigate in its own transcript) is not a step",
+              rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0], up, name="mcp__claude-in-chrome__file_upload")
+        check("report_notice: the same without agent_id (the subagents of the last hour fill the tab) is not a step",
+              rc == 0 and out.strip() == "", out)
+        jl(sdir / "agent-ab12.jsonl", [nav("n1", "https://www.kaggle.com/competitions/x/submit")])
+        rc, out, _ = rn([u0], up, name="mcp__claude-in-chrome__file_upload")
+        check("report_notice: a subagent's upload on a contest page is still a step", rc == 0 and "file upload" in out, out)
+        (sdir / "agent-ab12.jsonl").unlink()
+        click = lambda s: {"action": "left_click", "tabId": 5, "coordinate": [10, 10], "action_summary": s}
+        yt = nav("n1", "https://studio.youtube.com/channel/x")
+        rc, out, _ = rn([u0, yt], click("Opens the file picker for the YouTube upload"), name="mcp__claude-in-chrome__computer")
+        check("report_notice: a click that opens something (a file picker for an upload) is not a step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0, yt], click("Publishes the video as public"), name="mcp__claude-in-chrome__computer")
+        check("report_notice: a click that publishes is a step", rc == 0 and "Publishes" in out, out)
         jl(rt, [u0, tl("a1", "Bash", post, 100), result()])
         stop = {"hook_event_name": "Stop", "transcript_path": str(rt), "cwd": str(tdir)}
         rc, out, _ = run([RN], stop, env)
