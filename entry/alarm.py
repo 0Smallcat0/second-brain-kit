@@ -559,7 +559,7 @@ def keep_entry(now):
     except Exception:
         pass
     rc = session.open_session("entry", "Started again by the alarm tick: the entry was not running. "
-                                       "Read task.md and the tracker (status.py), then wait for the user.")
+                                       "Read task.md and the tracker (status.py) and carry on with what is open.")
     return "entry: started again" if rc == 0 else "entry: not running and could not be started (rc %s)" % rc
 
 

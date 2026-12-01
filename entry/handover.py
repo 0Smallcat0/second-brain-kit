@@ -15,7 +15,7 @@
 
 A session's state lives only in two files: its task.md and its words file. So a long conversation can
 be replaced by a fresh one at any time:
-  a) the running session is asked to write its hand-over into task.md (Now section within 40 lines:
+  a) the running session is asked to write its hand-over into task.md (Now section:
      decisions still in force with the user's words and dates, work half done, next steps; finished
      items one line each under Closed, the long text appended to task-archive.md);
   b) once task.md has changed and the session is idle, the user's words (and the messages it got from
@@ -51,7 +51,7 @@ import session  # noqa: E402
 from _common import HANDOVER_KEEP, conversation_tokens, human_text, iter_records  # noqa: E402
 
 HAND = ("Hand-over before this conversation is replaced by a fresh one (handover.py). Update task.md in "
-        "this folder now (create it if missing): rewrite the top section \"Now\" in at most 40 lines with "
+        "this folder now (create it if missing): rewrite the top section \"Now\" with "
         "the decisions still in force and the user's words that set them (verbatim, with dates), work half "
         "done, background jobs and their output paths, next steps and dates. Every finished item becomes "
         "one line (date, result, evidence path) under \"Closed\" at the bottom; before shortening, append "

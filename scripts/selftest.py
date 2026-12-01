@@ -826,7 +826,7 @@ def v8_tests(tmp, cfg):
     sess = (E / "session.py").read_text(encoding="utf-8")
     rc, out, err = run([E / "session.py", "open", "study", "go"], env=dict(envs, SBK_AGENTS_JSON=str(base / "none.json")))
     check("v8 item 12: a topic session may search the web, load skills, use subagents and commit its notes (WebSearch, Agent, git commit)",
-          "WebSearch" in out and "Agent" in out and "git commit" in out and "--permission-mode dontAsk" in out, out + err)
+          "WebSearch" in out and "Agent" in out and "Bash(git:*)" in out and "--permission-mode dontAsk" in out, out + err)
     check("v8 item 12: the manager and maintenance templates say a refused tool call is reported to the entry the same turn",
           "refused" in (KIT / "templates" / "manager-CLAUDE.md").read_text(encoding="utf-8")
           and "refused" in mt, "")

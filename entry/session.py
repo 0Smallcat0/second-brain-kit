@@ -90,9 +90,7 @@ TOOLS = ("Read,Grep,Glob,Edit,Write,Bash(python:*),Bash(python3:*),Bash(py:*),"
          "PowerShell(python:*),PowerShell(python3:*),PowerShell(py:*),ToolSearch,ListAgents,SendMessage")
 # a topic or maintenance session also searches the web, loads skills, hands work to a subagent and commits
 # the notes it changed (git push stays refused: vault_guard asks, dontAsk turns that into a refusal)
-_GIT = ("Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git -C:*),"
-        "PowerShell(git add:*),PowerShell(git commit:*),PowerShell(git status:*),PowerShell(git diff:*),"
-        "PowerShell(git log:*),PowerShell(git -C:*)")
+_GIT = "Bash(git:*),PowerShell(git:*)"
 TOOLS_BY_ROLE = {"entry": TOOLS,
                  "topic": TOOLS + ",WebSearch,WebFetch,Skill,Agent," + _GIT,
                  "maintenance": TOOLS + ",WebSearch,WebFetch,Skill,Agent," + _GIT}
@@ -333,7 +331,7 @@ def worker(name, row_id, text, now=None):
         "1. Read %s (the topic's rules) and %s (where its work stands).\n"
         "2. Do the work above to the end.\n"
         "3. Append to that task.md a section headed \"%s worker %s\": what you opened and what you found "
-        "(facts, paths, links), nothing else.\n"
+        "(facts, paths, links).\n"
         "4. Only if something in it needs the topic's judgement or a decision of the user's, run\n"
         "   %s \"%s\" deliver %s \"<one line: what needs deciding and where the result is>\" --ledger ALARM\n"
         "   which starts the topic session for it. If nothing does, do not.\n"
