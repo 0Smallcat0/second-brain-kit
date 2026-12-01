@@ -1285,6 +1285,8 @@ def main():
         check("todo_dates: the topic's own early dates in the deadline cell get the note, in the same answer as the report note",
               rc == 0 and "[todo_dates]" in out and "11/30" in out and "12/2" in out and "[report_notice]" in out
               and out.count("hookSpecificOutput") == 1, out)
+        check("todo_dates: the note says what to write when nobody outside set a date, and not to dress an own date up "
+              "with a source word (the way past the check)", "沒有期限" in out and "Never put a source word" in out, out)
         check("todo_dates: a row of another topic this write did not touch is not named", "Other topic row" not in out, out)
         rc, out, _ = rn([u0], ed, name="Edit", cwd=edir)
         check("todo_dates: the entry writing that row gets the note too (no report note there)",

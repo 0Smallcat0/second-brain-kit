@@ -413,7 +413,9 @@ DUE_NOTE = ("[todo_dates] In the user's to-do list the deadline column shows a d
             "source: {rows}. As due, show him only a date a teacher, school, system, form or organizer set, with that "
             "source next to it; a date of your own (an early date, a recheck) goes into an alarm row, never to him as "
             "due (seen: a topic's own early dates were passed on as due and he was asked to send files nobody wanted). "
-            "Fix the row now; when the date is outside, write its source in.")
+            "Fix the row now; when the date is outside, write its source in; when nobody outside set one, write 沒有期限 "
+            "there. Never put a source word next to a date of your own to get past this note: the note then goes "
+            "quiet and the made-up date reaches him as due.")
 
 
 NOTE = ("[report_notice] This step changed something the user can see ({what}). Tell the entry now in one SendMessage "
