@@ -1028,6 +1028,45 @@ def v8_tests(tmp, cfg):
           "allowed 2 min after he typed, 3 min after he answered a dialog, and in a window conversation",
           '"deny"' in a1 and "plain text" in a1 and not a2.strip() and '"deny"' in a3 and not a4.strip() and not a5.strip(),
           [a1[:80], a2, a3[:80], a4, a5])
+    # path_escape (11-26..12-01: a Windows path in a heredoc or -c string came out with control characters 14 times)
+    def pe(cmd, m="deny"):
+        rc, out, _ = run([H / "path_escape.py"], {"tool_name": "Bash", "tool_input": {"command": cmd}},
+                         dict(envr, SBK_MODE_PATH_ESCAPE=m))
+        return '"deny"' in out
+    refused = [r'''python - <<'EOF'
+p = "C:\\Users\\x\\a.txt"
+EOF''', r'''python -X utf8 -c "open('D:\\second_brain\\a.md')"''', r'''cat > t.py <<'EOF'
+print("D:\\_ai\\fourbar")
+EOF''', r'''cat <<'EOF' | python3 -
+s = 'C:\Users\x'
+EOF''', r'''python - <<'EOF'
+root = "D:\\"
+EOF''']
+    allowed = [r'''python - <<'EOF'
+p = r"C:\Users\x\a.txt"
+EOF''', r'''git commit -m "$(cat <<'EOF'
+fix "C:\Users\x" path
+EOF
+)"''', r'''python x.py "C:\Users\a" --out "D:\second_brain\b.md"''', r'''python - <<'EOF'
+print("menu e:\n  x")
+EOF''', r'''python - <<'EOF'
+p = "D:\\\\contests\\\\a.json"
+EOF''', r'''python - <<'EOF'
+# C:\Users\x is where it lives
+p = "C:/Users/x"
+EOF''', r'''cat >> notes.md <<'EOF'
+see "C:\Users\x"
+EOF''']
+    rr = [pe(c) for c in refused]
+    aa = [pe(c) for c in allowed]
+    check("path_escape: a Windows path in an ordinary string of a heredoc fed to python, a .py written by a heredoc or "
+          "python -c is refused; a raw string, an argument, a commit message, a comment, forward slashes, '\\n' after "
+          "'e:', four backslashes and a .md heredoc are left alone", all(rr) and not any(aa), [rr, aa])
+    pe_log = rh / "logs" / "path_escape.log"
+    n0 = len(pe_log.read_text(encoding="utf-8").splitlines()) if pe_log.exists() else 0
+    quiet = not pe(refused[0], "log")
+    n1 = len(pe_log.read_text(encoding="utf-8").splitlines()) if pe_log.exists() else 0
+    check("path_escape: log mode lets the call run and writes one line", quiet and n1 == n0 + 1, [quiet, n0, n1])
     ve = base / "vault-en"
     en_names = nj["en"]
     (ve / en_names["sys_dir"] / en_names["ai_dir"]).mkdir(parents=True)
