@@ -604,10 +604,44 @@ def resumable(name, rows=None):
     By the transcript's last write, not by start: a duplicate opened later but idle (kiki 11-27, acf9eb9c
     opened 12:00, stopped 12:08) was continued instead of the conversation doing the work (280f2b64)."""
     rows = rows if rows is not None else rows_all()
+    # Any dead row is the topic's conversation: done/stopped, failed (crash, reboot) and also blocked or working
+    # (12-01: contest ae7b1252 was 'blocked' waiting for input when the 02:01 reboot killed it; it was neither
+    # continued nor removed, and a fresh conversation was opened beside it). Outside done/stopped it must have
+    # saved a transcript: a start that failed before saving one cannot be resumed.
     cands = [r for r in rows if r["name"] == name and not r["alive"] and r["sessionId"]
-             and r["state"] in ("done", "stopped", "failed", "")  # failed = process killed (crash, reboot): continue it too
-             and (r["state"] != "failed" or _has_transcript(r["sessionId"]))]  # a failed start that never saved one cannot be resumed
-    return max(cands, key=lambda r: (_last_active(r), r["startedAt"])) if cands else None
+             and (r["state"] in ("done", "stopped", "") or _has_transcript(r["sessionId"]))]
+    return max(cands, key=_keep_key) if cands else None
+
+
+def _keep_key(r):
+    """Order of a topic's rows: a live one first, then the one whose transcript moved last, then the newest."""
+    return (bool(r["alive"]), _last_active(r), r["startedAt"])
+
+
+def old_rows(rows=None):
+    """Dead rows of a topic that has a live row or a dead one that worked later: they only crowd the list."""
+    rows = rows if rows is not None else rows_all()
+    keep = {}
+    for r in rows:
+        if keep.get(r["name"]) is None or _keep_key(r) > _keep_key(keep[r["name"]]):
+            keep[r["name"]] = r
+    return [r for r in rows if not r["alive"] and keep[r["name"]] is not r]
+
+
+def prune(rows=None, apply=True, name=None):
+    """Remove the older rows of each topic (or of NAME) from the session list; their transcripts stay. The tick
+    runs it: the entry's list showed two 'AI 比賽' and two '入口' rows on 12-01 (a dead blocked row beside a fresh
+    one, and an older dead entry row), and only `session.py names` removed such rows before."""
+    said = []
+    for r in old_rows(rows):
+        if name and r["name"] != name:
+            continue
+        if apply:
+            archive_cloud(r["id"])  # before rm: the bridge id is read from the job that rm removes
+            run_claude(["rm", r["id"]], timeout=60)
+        said.append("%s %s (%s): an older row of the same topic, removed from the list (transcript kept)%s"
+                    % (r["name"], r["id"], r["state"] or "-", "" if apply else " (dry run)"))
+    return said
 
 
 def hot_file():
@@ -1066,6 +1100,12 @@ def _launch(name, c, d, first, text, fresh, allrows):
             archive_cloud(old["id"])  # before rm: the bridge id is read from the job that rm removes
             run_claude(["rm", old["id"]], timeout=60)
             print("resumed %s %s (its earlier conversation continues)" % (name, old["id"]))
+            for r in allrows:  # the topic's other dead rows are older than the one continued
+                if r["name"] == name and not r["alive"] and r["id"] and r is not old:
+                    archive_cloud(r["id"])
+                    run_claude(["rm", r["id"]], timeout=60)
+                    print("%s %s (%s): an older row of the same topic, removed from the list (transcript kept)"
+                          % (name, r["id"], r["state"] or "-"))
             return 0
         print("resume failed for %s (%s); starting a new conversation" % (name, out.strip()[-200:]))
     common = [x for x in common]
@@ -1085,6 +1125,14 @@ def _launch(name, c, d, first, text, fresh, allrows):
     _OPENED.add(name)
     _STOPPED.discard(name)
     print("opened %s %s" % (name, m.group(1) if m else ""))
+    # the new conversation replaces the topic's dead rows (a resume that failed, a fresh start): remove them now,
+    # the new row is listed only some seconds later, so the tick's prune would keep one of them until then
+    for r in allrows:
+        if r["name"] == name and not r["alive"] and r["id"]:
+            archive_cloud(r["id"])
+            run_claude(["rm", r["id"]], timeout=60)
+            print("%s %s (%s): an older row of the same topic, removed from the list (transcript kept)"
+                  % (name, r["id"], r["state"] or "-"))
     return 0
 
 
@@ -1185,19 +1233,9 @@ def rename_all(apply=True):
             tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(str(tmp), str(p))
         done += 1
-    keep = {}
-    for r in rows:  # per topic the row to keep: a running one, else the newest
-        k = keep.get(r["name"])
-        if k is None or (r["alive"], r["startedAt"]) > (k["alive"], k["startedAt"]):
-            keep[r["name"]] = r
-    for r in rows:
-        if not r["alive"] and keep[r["name"]] is not r:
-            print("%s %s: an older row of the same topic, removed from the list (transcript kept)%s"
-                  % (r["name"], r["id"], "" if apply else " (dry run)"))
-            if apply:
-                archive_cloud(r["id"])
-                run_claude(["rm", r["id"]], timeout=60)
-            done += 1
+    for line in prune(rows, apply):  # per topic keep a running row, else the one that worked last
+        print(line)
+        done += 1
     if not done:
         print("every kit conversation already shows its name, one row per topic")
     done += cloud_tidy(apply)

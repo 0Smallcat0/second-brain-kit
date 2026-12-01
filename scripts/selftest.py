@@ -1896,6 +1896,48 @@ def main():
                             "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envr)
         check("session resume: of two stopped conversations the one whose transcript moved last is continued",
               out.strip() == "worked", out + err)
+        # a row left 'blocked' (waiting for input) when a reboot killed it is the topic's conversation too (12-01 contest)
+        (ccr / "projects" / "p" / "blockedt.jsonl").write_text("x" * 6000, encoding="utf-8")
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; "
+                            "rows = [dict(name='study', alive=False, sessionId='dup', state='stopped', startedAt=1), "
+                            "dict(name='study', alive=False, sessionId='blockedt', state='blocked', startedAt=2), "
+                            "dict(name='study', alive=False, sessionId='blocked0', state='blocked', startedAt=3)]; "
+                            "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envr)
+        check("session resume: a dead row left 'blocked' by a reboot is continued (one with no transcript is skipped)",
+              out.strip() == "blockedt", out + err)
+        # the session list keeps one row per topic: dead rows beside a live or later one are removed (12-01: two
+        # 'AI 比賽' rows, a dead blocked one beside the live one, and two '入口' rows)
+        agents.write_text(json.dumps([
+            {"id": "c_dead", "name": "AI 比賽", "state": "blocked", "kind": "background", "cwd": str(hw / "managers" / "study"),
+             "startedAt": 1, "sessionId": "blockedt"},
+            {"pid": 9, "id": "c_live", "name": "AI 比賽", "status": "busy", "state": "working", "kind": "background",
+             "cwd": str(hw / "managers" / "study"), "startedAt": 2, "sessionId": "c-live"},
+            {"id": "e_old", "name": "入口", "state": "stopped", "kind": "background", "cwd": str(hw / "entry"),
+             "startedAt": 3, "sessionId": "dup"},
+            {"id": "e_new", "name": "入口", "state": "done", "kind": "background", "cwd": str(hw / "entry"),
+             "startedAt": 4, "sessionId": "worked"},
+            {"id": "w_only", "name": "work", "state": "blocked", "kind": "background", "cwd": str(hw / "managers" / "work"),
+             "startedAt": 5, "sessionId": "nostart"}]), encoding="utf-8")
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; "
+                            "print('\\n'.join(session.prune())); "
+                            "left = [r for r in session.rows_all() if r['id'] not in ('c_dead', 'e_old')]; "
+                            "print('LEFT', sorted(r['id'] for r in left), len(left) == len({r['name'] for r in left}))"
+                            % str(KIT / "entry")], env=envr)
+        check("session list: the tick's prune removes a dead blocked row beside a live one and the older of two dead rows; "
+              "a topic's only row stays; one row per name is left",
+              "claude rm c_dead" in out and "claude rm e_old" in out and "claude rm c_live" not in out
+              and "claude rm e_new" not in out and "claude rm w_only" not in out
+              and "LEFT ['c_live', 'e_new', 'w_only'] True" in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T22:00"], env=envr)
+        check("session list: the alarm tick runs the prune", "OLD ROW: study c_dead" in out and "claude rm c_dead" in out, out + err)
+        # a fresh start removes the topic's dead rows at once (the new row is listed only seconds later)
+        agents.write_text(json.dumps([
+            {"id": "s_dead", "name": "study", "state": "blocked", "kind": "background", "cwd": str(hw / "managers" / "study"),
+             "startedAt": 1, "sessionId": "nostart"}]), encoding="utf-8")
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.open_session('study', fresh=True))"
+                            % str(KIT / "entry")], env=envr)
+        check("session list: a fresh start removes the topic's dead row from the list",
+              "claude --bg" in out and "claude rm s_dead" in out, out + err)
         (hw / "routes.md").unlink()
         # start line: <SBK_HOME>/local/start_line.py's first printed line is added to every start message
         (hw / "local").mkdir(exist_ok=True)
