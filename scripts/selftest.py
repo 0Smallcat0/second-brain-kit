@@ -28,6 +28,7 @@ def check(name, ok, detail=""):
 def run(args, stdin=None, env=None, cwd=None):
     e = dict(os.environ)
     e.pop("CLAUDE_JOB_DIR", None)   # the tests must not depend on being run from a background session
+    e.pop("SBK_HOME_CONFIG_DIR", None)  # nor on one started on another account (it names the real home: 14 false FAILs)
     e.update(env or {})
     r = subprocess.run([PY] + [str(a) for a in args], input=(json.dumps(stdin) if stdin is not None else ""),
                        capture_output=True, text=True, encoding="utf-8", errors="replace", env=e, cwd=cwd)
@@ -2124,6 +2125,19 @@ def main():
         rc, out, err = run(intro_cmd, env=envl)
         check("start line: a start_line.py that fails adds nothing", rc == 0 and "broken" not in out, out + err)
         (hw / "local" / "start_line.py").unlink()
+        # a failed courier says why (84 bare 'push failed for entry' lines while the account was at its weekly limit)
+        lim = "\n".join([json.dumps({"type": "system", "subtype": "init"}),
+                         json.dumps({"type": "assistant", "message": {"content": [
+                             {"type": "text", "text": "You've hit your weekly limit · resets 8am (Asia/Taipei)"}]}}),
+                         json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                                     "result": "You've hit your weekly limit · resets 8am (Asia/Taipei)"}), "not json"])
+        noresult = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "ERROR: no\nsession"}]}})
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.push_reason(%r)); "
+                            "print(session.push_reason(%r)); print(repr(session.push_reason('')))"
+                            % (str(KIT / "entry"), lim, noresult)], env=envl)
+        check("courier: a failed push names the run's own reason (result text, else its last words), one line",
+              out.splitlines()[:3] == ["You've hit your weekly limit · resets 8am (Asia/Taipei)", "ERROR: no session", "''"],
+              out + err)
         # names: an existing conversation with an auto title is renamed in its state.json (no rename command exists)
         (hw / "routes.md").write_text("## Names in the session list\n\n| session | shown as |\n|---|---|\n| study | 課｜讀書 |\n",
                                       encoding="utf-8")

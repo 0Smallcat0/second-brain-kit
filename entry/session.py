@@ -1305,8 +1305,28 @@ def push(name, text, rows=None):
     if dry():
         return True
     ok = bool(re.search(r'\\?"success\\?":\s*true', out)) and "Not sent" not in out
-    print(("pushed to " if ok else "push failed for ") + name)
+    print("pushed to " + name if ok else "push failed for %s: %s" % (name, push_reason(out) or "exit %s" % rc))
     return ok
+
+
+def push_reason(out):
+    """Why a courier run sent nothing, in one line: the run's result text, else its last words. A bare 'push failed'
+    hid the cause of 84 failures in a row (an account at its weekly limit, 'You've hit your weekly limit')."""
+    res, last = "", ""
+    for ln in (out or "").splitlines():
+        try:
+            d = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        if d.get("type") == "result" and d.get("result"):
+            res = str(d["result"])
+        elif d.get("type") == "assistant":
+            for c in (d.get("message") or {}).get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "text" and (c.get("text") or "").strip():
+                    last = c["text"]
+    return " ".join((res or last).split())[:160]
 
 
 def deliver(name, text, lid=None, scheduled=False, now=None):
