@@ -10,6 +10,7 @@
     learn.py reviewed                       the review of the lines so far is done (also written by pref / retire)
     learn.py stats                          lines recorded, corrections this week, kinds that came back
     learn.py path                           where the note is
+    learn.py rotate                         move the oldest reviewed lines to the archive if the note is too long
 
 The note is <vault>/<sys_dir>/<ai_dir>/<ai_note> (names from config.json "names"; by default
 00-09 系統與索引/03 和 AI 協作/03-01 和 AI 協作.md). Claude adds one line the moment
@@ -32,6 +33,12 @@ is not lost. The user's own preferences have a budget (config.json "pref_budget"
 `pref` says so and the review proposes merging, retiring and resolving contradictions with the user's yes.
 `trend` also prints, per preference of the user's own, the corrections of its kind in the four weeks
 before and after it was written, and lists the kinds that came back after their preference existed.
+
+The note stays under the notes lint's 40,000-character cap: when `add` (or `learn.py rotate`) finds it over
+LOG_MAX characters, the oldest lines a review already marked move, in order, to
+<vault>/<archive_dir>/<note name>-較早的紀錄.md (English: " - older lines") and the review mark moves back by as many; trend, group and
+stats read the archive's lines first, then the note's, so no number changes. A quote that a hook prints as
+the user's words of another day ('11-03「…」') is written as such, not as new words.
 """
 import datetime
 import json
@@ -52,6 +59,9 @@ LINE = re.compile(r"^-\s*(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\
 CORR = {"糾正", "correction", "corrected"}
 GOOD = {"做對", "confirmed", "confirm"}
 STARTER_TAGS = ("（來自原作者，可刪）", "(from the original author; delete if you like)")
+LOG_MAX = 36000   # notes lint warns over 40,000 characters (a real note passed it 2026-12-03, 8 days of lines)
+LOG_KEEP = 24000  # rotate down to about this many
+LOG_HEAD = re.compile(r"^## (紀錄|Log)\s*$")
 
 
 def vault():
@@ -79,6 +89,90 @@ def rel():
 def note():
     v = vault()
     return v / rel() if v else None
+
+
+def archive():
+    v = vault()
+    if not v:
+        return None
+    n = _names()
+    stem = Path(n["ai_note"]).stem  # named like the notes' other split-off parts: "<note>-<part>"
+    zh = re.search(r"[一-鿿]", stem)
+    return v / n.get("archive_dir", "90-99 封存") / (stem + ("-較早的紀錄.md" if zh else " - older lines.md"))
+
+
+def log_text():
+    """The archive's lines (the oldest) and then the note: what trend, group and stats count."""
+    p, a = note(), archive()
+    t = p.read_text(encoding="utf-8") if p and p.exists() else ""
+    if a and a.exists():
+        t = "\n".join(l for l in a.read_text(encoding="utf-8").splitlines() if LINE.match(l.strip())) + "\n" + t
+    return t
+
+
+def rotate(today=None):
+    """Over LOG_MAX characters, move the oldest reviewed lines (by position) to the archive until about LOG_KEEP
+    are left; the review mark moves back by as many, so level_check still offers the same unreviewed lines."""
+    p, a = note(), archive()
+    if not (p and a and p.exists()):
+        return 0
+    text = p.read_text(encoding="utf-8")
+    if len(text) <= LOG_MAX:
+        return 0
+    try:
+        mark = json.loads(review_mark().read_text(encoding="utf-8"))
+        done = max(0, int(mark.get("entries", 0)))
+    except Exception:
+        return 0  # nothing reviewed yet: nothing moves
+    lines = text.split("\n")
+    rows = [i for i, l in enumerate(lines) if LINE.match(l.strip())
+            and LINE.match(l.strip()).group(2).strip().lower() in CORR | GOOD]
+    moved, size = [], 0
+    for i in rows[:done]:
+        if len(text) - size <= LOG_KEEP:
+            break
+        moved.append(i)
+        size += len(lines[i]) + 1
+    if not moved:
+        return 0
+    zh = "## 紀錄" in text
+    day = (today or datetime.date.today()).isoformat()
+    if a.exists():
+        head = a.read_text(encoding="utf-8").rstrip("\n")
+    else:
+        a.parent.mkdir(parents=True, exist_ok=True)
+        head = ("---\ntype: log\nstatus: archived\ncreated: %s\nmodified: %s\norigin: agent-drafted\nsummary: \"%s\"\n---\n\n# %s\n"  # quoted: an unquoted [[link]] breaks YAML
+                % (day, day, ("[[%s]] 較早的紀錄（learn.py 搬來，順序不變）" if zh else "Older lines of [[%s]] (moved by learn.py, order kept)")
+                   % p.stem, a.stem))
+    head = re.sub(r"(?m)^modified: .*$", "modified: " + day, head, count=1)
+    a.write_text(head + "\n" + "\n".join(lines[i] for i in moved) + "\n", encoding="utf-8")
+    gone = set(moved)
+    rest = [l for i, l in enumerate(lines) if i not in gone]
+    link = "[[%s]]" % a.stem
+    if link not in text:
+        h = next((i for i, l in enumerate(rest) if LOG_HEAD.match(l.strip())), None)
+        if h is not None:
+            rest[h + 1:h + 1] = ["", ("較早的紀錄：" if zh else "Older lines: ") + link]
+    p.write_text("\n".join(rest), encoding="utf-8")
+    mark["entries"] = done - len(moved)
+    review_mark().write_text(json.dumps(mark), encoding="utf-8")
+    return len(moved)
+
+
+def hook_quote(said, today):
+    """'11-03' when a hook prints these words as the user's of another day (本人 11-03「…」), else None."""
+    pat = re.compile(r"(\d{2}-\d{2})\s*「" + re.escape(said) + "」")
+    dirs = [Path(__file__).resolve().parent.parent / "hooks",
+            Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "hooks"]
+    for d in dirs:
+        for f in (d.rglob("*.py") if d.is_dir() else []):
+            try:
+                m = pat.search(f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if m and m.group(1) != today.strftime("%m-%d"):
+                return m.group(1)
+    return None
 
 
 def budget():
@@ -279,9 +373,15 @@ def add(kind, what, said, today=None):
         sys.exit("kind: correction (糾正) or confirmed (做對)")
     kind = ("糾正" if zh else "correction") if k in CORR else ("做對" if zh else "confirmed")
     said = " ".join(said.strip().strip("「」\"").split())
+    old = hook_quote(said, today)
+    if old:  # a hook's quote of older words, not a new correction from the user (2026-12-03: two such lines)
+        said = ("（hook 引的 %s 原話，不是新話）" if zh else "(a hook's quote of the user's words of %s, not new) ") % old + said
     line = "- %s | %s | %s | 「%s」" % (today.isoformat(), kind, what.replace("|", "/").strip(), said)
     p.write_text(text.rstrip("\n") + "\n" + line + "\n", encoding="utf-8")
     print(line)
+    n = rotate(today)
+    if n:
+        print("moved the %d oldest reviewed lines to %s (the note was over %d characters)" % (n, archive(), LOG_MAX))
 
 
 def main():
@@ -296,8 +396,7 @@ def main():
     if a[:1] == ["add"] and len(a) == 4:
         add(a[1], a[2], a[3], today)
     elif a[:1] == ["trend"]:
-        p = note()
-        text = p.read_text(encoding="utf-8") if p and p.exists() else ""
+        text = log_text()
         t = trend(text, today)
         en, zh = trend_line(t)
         print(en)
@@ -317,8 +416,7 @@ def main():
                       "text, or a hook that starts in log mode, if a program can see it at the moment of action): "
                       + ", ".join(back))
     elif a[:1] == ["group"]:
-        p = note()
-        text = p.read_text(encoding="utf-8") if p and p.exists() else ""
+        text = log_text()
         since = today - datetime.timedelta(days=6)
         if "--since" in a:
             since = datetime.date.fromisoformat(a[a.index("--since") + 1][:10])
@@ -345,9 +443,10 @@ def main():
         mark_reviewed(text, today)
         print("review marked done: %d lines reviewed on %s" % (len(entries(text)), today.isoformat()))
     elif a[:1] == ["stats"]:
-        p = note()
-        text = p.read_text(encoding="utf-8") if p and p.exists() else ""
+        text = log_text()
         print(json.dumps(stats(text, today), ensure_ascii=False))
+    elif a[:1] == ["rotate"]:
+        print("moved %d lines to %s" % (rotate(today), archive()))
     elif a[:1] == ["path"]:
         print(note())
     else:

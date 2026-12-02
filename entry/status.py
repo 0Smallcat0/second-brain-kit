@@ -164,7 +164,7 @@ def main():
         import learn
         p = learn.note()
         if p and p.exists():
-            s = learn.stats(p.read_text(encoding="utf-8"), datetime.date.today())
+            s = learn.stats(learn.log_text(), datetime.date.today())  # the archive's moved lines count too
             rep = ", ".join("%s x%d" % kv for kv in s["repeats"].items()) or "none"
             print("  lines recorded: %d (corrections %d, confirmations %d); preferences written: %d of a budget of %d (plus %d starter ones from the kit)"
                   % (s["lines"], s["corrections"], s["confirmations"], s["preferences"], s["preference_budget"], s["starter_preferences"]))

@@ -592,6 +592,36 @@ def learn_loop_tests(tmp, cfg):
     check("status: a learning section with lines recorded, preferences, corrections this week, same kind again",
           "== Learning" in out and "lines recorded: 6 (corrections 5, confirmations 1)" in out
           and "preferences written: 2" in out and "corrections this week:" in out and "same kind again" in out, out + err)
+    # 6. a hook's quote of older words is not written as new words; a long note moves its reviewed lines to the archive
+    (cc / "hooks").mkdir(exist_ok=True)
+    (cc / "hooks" / "quote_hook.py").write_text('R = "本人 10-27「先查再回答」：…"\n', encoding="utf-8")
+    rc, out, err = run([LE, "add", "correction", "自加限制", "先查再回答", "--now", "2026-12-20"],
+                       env=dict(envl, CLAUDE_CONFIG_DIR=str(cc)))
+    check("learn: words a hook prints as the user's of another day are written as that, not as new words",
+          rc == 0 and "「（hook 引的 10-27 原話，不是新話）先查再回答」" in note.read_text(encoding="utf-8"), out + err)
+    rc, out, err = run([LE, "add", "correction", "自加限制", "先查再回答", "--now", "2026-10-27"],
+                       env=dict(envl, CLAUDE_CONFIG_DIR=str(cc)))
+    check("learn: the same words on the day the hook dates them are the user's words", rc == 0 and out.startswith(
+        "- 2026-10-27 | 糾正 | 自加限制 | 「先查再回答」"), out + err)
+    with note.open("a", encoding="utf-8") as f:
+        for i in range(420):
+            f.write("- 2026-12-%02d | 糾正 | kind-%d | 「%s」\n" % (14 + i % 6, i % 9, "長" * 80))
+    run([LE, "reviewed", "--now", "2026-12-20"], env=envl)
+    run([LE, "add", "correction", "kind-new", "not reviewed yet", "--now", "2026-12-20"], env=envl)  # rotates
+    arch = v / "90-99 封存" / "03-01 和 AI 協作-較早的紀錄.md"
+    t = note.read_text(encoding="utf-8")
+    a_t = arch.read_text(encoding="utf-8") if arch.exists() else ""
+    check("learn: over 36,000 characters the oldest reviewed lines move to the archive note (status archived, order kept, link left)",
+          len(t) <= 26000 and "status: archived" in a_t and 'summary: "[[03-01 和 AI 協作]]' in a_t and "[[03-01 和 AI 協作-較早的紀錄]]" in t
+          and a_t.find("沒驗證就說做完") < a_t.find("kind-0 |") and "kind-new" in t, "%d %d" % (len(t), len(a_t)))
+    mark = json.loads((h / "state" / "learn_review.json").read_text(encoding="utf-8"))
+    n_note = sum(1 for l in t.splitlines() if l.startswith("- 2026-") and ("| 糾正 |" in l or "| 做對 |" in l))
+    check("learn: the review mark moves back by the lines moved (the one unreviewed line is still after it)",
+          mark.get("entries") == n_note - 1, "%s %d" % (mark, n_note))
+    rc, out, err = run([LE, "stats", "--now", "2026-12-20"], env=envl)
+    st = json.loads(out) if rc == 0 else {}
+    check("learn: stats count the archive's lines too (nothing lost by the move)",
+          st.get("lines") == 6 + 2 + 420 + 1 and st.get("corrections") == 5 + 2 + 420 + 1, out + err)
 
 
 def v8_tests(tmp, cfg):
