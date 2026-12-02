@@ -16,8 +16,9 @@ note per stretch of such steps: the next after a message to the entry, a new use
            opens something), or a file upload, on a page that is not an AI chat site (consulting ChatGPT or Gemini is
            the AI's own work; a subagent's tabs are read from its own transcript)
 A message to the entry: SendMessage to its name (with or without the list's " [ref]"), send.py or session.py push.
-Stop: such a step came after the last message to the entry in this turn -> mode block stops the turn once and asks for it;
-mode warn only writes the turn to the log.
+Stop: such a step came after the last message to the entry in this turn -> mode block stops the turn once and asks for it
+when the step is a to-do write, an outside post or a browser send (a closed item has had its note; the maintenance
+session is never stopped, see blocking()); mode warn only writes the turn to the log.
 Only in a topic session (its folder is <SBK_HOME>/managers/<name>, not the entry's). Modes (config.json
 modes.report_notice): off; log (only logs/report_notice.log); warn (default: the note, Stop logs); block (warn + Stop).
 A shell step is a to-do write when the file changed while it ran (its start from the transcript): a script that never
@@ -359,6 +360,19 @@ class Notes:
         return True
 
 
+HARD = ("todo", "out", "browser")
+
+
+def blocking(left, topic):
+    """The untold steps a Stop in block mode stops the turn for: a to-do write, an outside post or a browser send.
+    A closed tracker item only gets its note (the entry sees the tracker), and the maintenance session is never
+    stopped: its work is the kit itself and it closes every job with ledger done and a line to the entry (replay
+    11-26..12-02: its stops and the closed-only ones were the false ones)."""
+    if topic == "maintenance":
+        return []
+    return [w for w in left if w.split(":")[0] in HARD]
+
+
 def untold(records):
     """The steps of the last turn that came after its last message to the entry."""
     left = []
@@ -519,10 +533,11 @@ def main():
         left = untold(tail(path))
         if not left:
             return
-        log("report_notice", "%s: stop: %s: %s" % (m, path, " | ".join(left)[:300]))
-        if m == "block":
+        hard = blocking(left, topic_of(cwd))
+        log("report_notice", "%s: stop: %s: %s" % (m if hard else "warn", path, " | ".join(left)[:300]))
+        if m == "block" and hard:
             emit({"decision": "block", "reason": "This turn changed what the user can see and the entry has not heard "
-                  "it: " + "; ".join(left[:5]) + ". Send \"%s\" one line now (what changed, the evidence), then "
+                  "it: " + "; ".join(hard[:5]) + ". Send \"%s\" one line now (what changed, the evidence), then "
                   "finish. If none of it is his to see, say so in one line and finish." % SHOWN})
 
 

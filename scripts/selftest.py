@@ -1368,6 +1368,16 @@ def main():
         rc, out, _ = run([RN], dict(stop, cwd=str(edir)), envr)
         check("report_notice: Stop never stops the entry", rc == 0 and out.strip() == "", out)
         jl(rt, [u0, tl("a1", "Bash", post, 100), result()])
+        mdir = home / "managers" / "maintenance"
+        mdir.mkdir(parents=True, exist_ok=True)
+        rc, out, _ = run([RN], dict(stop, cwd=str(mdir)), envr)
+        check("report_notice: Stop in block mode never stops the maintenance session (it reports each job when it closes it)",
+              rc == 0 and out.strip() == "", out)
+        jl(rt, [u0, tl("a1", "Bash", {"command": "python bin/ledger.py done L0001 --evidence x"}, 100), result()])
+        rc, out, _ = run([RN], stop, envr)
+        check("report_notice: Stop in block mode passes a turn whose only untold step closed a tracker item",
+              rc == 0 and out.strip() == "" and "warn: stop" in (home / "logs" / "report_notice.log").read_text(encoding="utf-8"), out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result()])
         rc, out, _ = run([RN, "--replay", rt], None, env)
         check("report_notice: --replay lists the note and the stop", rc == 0 and "NOTE" in out and "STOP" in out, out)
 
