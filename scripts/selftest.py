@@ -1474,11 +1474,13 @@ def main():
         check("todo_checked: a topic reading the list gets no note there", rc == 0 and out.strip() == "", out)
         rc, out, _ = run([H / "read_whole.py"], rd, dict(env, SBK_MODE_TODO_CHECKED="off"))
         check("todo_checked: mode off gives no note", rc == 0 and out.strip() == "", out)
-        check_rows(("上傳表單到報名系統", str(art)), ("先別上傳 the draft", str(art)), ("已送出 the fee form", str(art)),
+        check_rows(("**可以上傳（12-02 00:14；查核通過）**：上傳表單到報名系統", str(art)), ("先別上傳 the draft", str(art)),
+                   ("已送出 the fee form", str(art)),
                    ("Reading list 上傳期限 12/9", str(art)), ("pay the fee", "%s；查核：%s" % (art, tmp / "gone.md")))
         rc, out, _ = run([RN, "--checked", tpath], None, env)
         check("todo_checked: a send row with no 查核 and one whose record is gone are named; a held row, a done send "
-              "and a deadline word are not", rc == 0 and "上傳表單到報名系統: no 查核" in out and "pay the fee: 查核 file missing"
+              "and a deadline word are not; a row's name leaves out its bracketed status note",
+              rc == 0 and "可以上傳：上傳表單到報名系統: no 查核" in out and "pay the fee: 查核 file missing"
               in out and "draft" not in out and "fee form" not in out and "Reading list" not in out, out)
         if old_todo is None:
             tpath.unlink()

@@ -560,7 +560,10 @@ def unchecked(text, touched=None, me=None):
             continue
         if not ASK_SEND.search(head) or HOLD.search(head):
             continue
-        name = re.sub(r"^(?:\s*[（(【][^）)】]*[）)】])+", "", head.replace("**", "")).strip(" ：:")[:40]  # no leading notes
+        name = head.replace("**", "")
+        for _ in range(3):  # side notes in brackets (a status, a time; nested too) are not the row's name
+            name = re.sub(r"\s*[（(【][^（）()【】]*[）)】]", "", name)
+        name = name.strip(" ：:")[:40]
         parts = CHECKED.split(cells[col], maxsplit=1)
         if len(parts) < 2:
             out.append("%s: no 查核：" % name)
