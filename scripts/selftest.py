@@ -1442,6 +1442,44 @@ def main():
         os.utime(tpath, (t_old, t_old))
         rc, out, _ = rn([u0, upd, tl("now", "Bash", run_py, 3)], run_py)
         check("report_notice: ... but not when the list changed before that step began", rc == 0 and out.strip() == "", out)
+
+        # ---- todo_checked: a row asking him to send names a check record newer than what he sends (seen 11-26..28:
+        # told to send or pay, then told to wait; 12-02 a row said checked while its PDFs were remade after the check) ----
+        art = tmp / "send" / "form.pdf"
+        art.parent.mkdir(parents=True, exist_ok=True)
+        art.write_text("pdf", encoding="utf-8")
+        rec = tmp / "send" / "check-report.md"
+        rec.write_text("read back", encoding="utf-8")
+        t0 = time.time() - 7200
+        os.utime(art, (t0, t0))
+        os.utime(rec, (t0 + 600, t0 + 600))
+
+        def check_rows(*rows):
+            tpath.write_text("# To-do\n\n| item | 期限 | where | 主題 | read back |\n|---|---|---|---|---|\n"
+                             + "".join("| %s | x | %s | contest | x |\n" % r for r in rows), encoding="utf-8")
+        ced = {"file_path": str(tpath), "old_string": "x", "new_string": "| 上傳表單到報名系統 | x |"}
+        check_rows(("上傳表單到報名系統", "%s；查核：%s" % (art, rec)))
+        rc, out, _ = rn([u0], ced, name="Edit")
+        check("todo_checked: a send row whose 查核 record is newer than the file it sends gets no note",
+              rc == 0 and "[todo_checked]" not in out, out)
+        os.utime(art, (t0 + 1800, t0 + 1800))
+        rc, out, _ = rn([u0], ced, name="Edit")
+        check("todo_checked: a file remade after its 查核 is named, with both times, at the to-do write",
+              rc == 0 and "[todo_checked]" in out and "form.pdf changed" in out and "after the newest 查核" in out, out)
+        rd = {"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": str(tpath)}, "cwd": str(edir)}
+        rc, out, _ = run([H / "read_whole.py"], rd, env)
+        check("todo_checked: the entry reading the to-do list gets the note before it passes a row on",
+              rc == 0 and "[todo_checked]" in out and "form.pdf changed" in out, out)
+        rc, out, _ = run([H / "read_whole.py"], dict(rd, cwd=str(tdir)), env)
+        check("todo_checked: a topic reading the list gets no note there", rc == 0 and out.strip() == "", out)
+        rc, out, _ = run([H / "read_whole.py"], rd, dict(env, SBK_MODE_TODO_CHECKED="off"))
+        check("todo_checked: mode off gives no note", rc == 0 and out.strip() == "", out)
+        check_rows(("上傳表單到報名系統", str(art)), ("先別上傳 the draft", str(art)), ("已送出 the fee form", str(art)),
+                   ("Reading list 上傳期限 12/9", str(art)), ("pay the fee", "%s；查核：%s" % (art, tmp / "gone.md")))
+        rc, out, _ = run([RN, "--checked", tpath], None, env)
+        check("todo_checked: a send row with no 查核 and one whose record is gone are named; a held row, a done send "
+              "and a deadline word are not", rc == 0 and "上傳表單到報名系統: no 查核" in out and "pay the fee: 查核 file missing"
+              in out and "draft" not in out and "fee form" not in out and "Reading list" not in out, out)
         if old_todo is None:
             tpath.unlink()
         else:

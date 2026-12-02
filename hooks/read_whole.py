@@ -20,6 +20,9 @@ append-only or index note (the JDex index, the 和 AI 協作 note, and the file 
 
 Mode (see _common.mode): deny (default) | warn | log | off. In log mode nothing is shown to Claude.
 Only runs when a vault is known (.sbk-vault).
+
+The entry's Read of the user's to-do list (owner-todo.md in SBK_HOME) also gets report_notice's todo_checked note
+(modes.todo_checked): rows asking him to send or pay whose 查核 does not cover what he would send. See todo_read().
 """
 import os
 import re
@@ -201,12 +204,36 @@ def post_read(data, m):
         add_context("PostToolUse", msg)
 
 
+def todo_read(data):
+    """The entry read the user's to-do list (in SBK_HOME): before it passes a row on to him, report_notice's todo_checked
+    names the rows asking him to send, paste, pay or submit whose 查核 does not cover what he would send (seen 11-26..28:
+    he was told to send, then told not to). Rides on this Read hook, so no hook runs more often. True: it was that list."""
+    raw = str((data.get("tool_input") or {}).get("file_path") or "")
+    if "todo" not in Path(raw).name:
+        return False
+    from report_notice import TODO_FILES, check_note
+    if Path(raw).name not in TODO_FILES:
+        return False
+    try:
+        if not in_entry(data.get("cwd") or os.getcwd()) or Path(raw).resolve().parent != home().resolve():
+            return True
+        note = check_note(Path(raw).read_text(encoding="utf-8"), who="entry read")
+    except Exception as e:
+        log("read_whole", "todo check error: %r" % (e,))
+        return True
+    if note:
+        add_context("PostToolUse", note)
+    return True
+
+
 def main():
+    data = read_input()
+    tool = data.get("tool_name")
+    if data.get("hook_event_name") == "PostToolUse" and tool == "Read" and todo_read(data):
+        return
     m = mode("read_whole", "deny")
     if m == "off":
         return
-    data = read_input()
-    tool = data.get("tool_name")
     if data.get("hook_event_name") == "PostToolUse":
         if tool == "Read":
             post_read(data, m)

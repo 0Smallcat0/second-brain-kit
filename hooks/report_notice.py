@@ -31,8 +31,15 @@ column shows a date with no outside source next to it get a note: as due, show o
 form or organizer set, with its source; a date of the topic's own (a buffer, a recheck) is an alarm row, not his.
 Seen: a topic wrote its own early dates into the deadline cell, the entry passed them on as due, and the user was asked
 to send files nobody had asked for.
+
+todo_checked (same place, and the entry's Read of the list through read_whole.py; modes.todo_checked: off, log, warn =
+default): a row asking him to send, paste, pay or submit must name its check records after 「查核：」 in the files
+column, and no file listed before that may have changed after the newest of them; else a note: do not tell him yet.
+Seen 11-26..11-28: he was told to send or pay, then told to wait; replay of 368 past to-do writes: 16 such rows, 15 of
+them sends; 12-02 a row said 查核通過 at 00:14 while the PDFs it uploads were remade at 00:54.
     python report_notice.py --replay <transcript.jsonl>...   the steps it would name and the turns it would stop
     python report_notice.py --dates <to-do file>             the rows todo_dates would name
+    python report_notice.py --checked <to-do file>           the rows todo_checked would name
 """
 import datetime
 import json
@@ -486,12 +493,134 @@ def due_note(what, inp, cwd):
     return DUE_NOTE.format(rows="; ".join(rows[:4]) + more) if m in ("warn", "block") else ""
 
 
+# todo_checked: a row asking him to send, paste, pay or submit names its check records after 查核： in the files column;
+# what he sends (the paths before 查核：) must not be newer than the newest of them
+FILES_HEAD = re.compile(r"(?i)檔案|^files?\b|where")
+# his act, not one done (已送出, 已寄), someone else's (Claude 已寄登入信, AI 上傳並讀回) or a date (12/3 前上傳, 上傳期限)
+ASK_SEND = re.compile(r"(?<![已剛])寄(?!件)|傳送|傳給|傳出|貼(?:到|給|上)|繳(?:費|款)|報名費|轉帳|匯款|付款|(?<!已)送出"
+                      r"|(?<![前已I])(?<!AI )上傳(?!期限|截止)|(?i:\b(?:send|submit|paste|pay)\b)")
+HOLD = re.compile(r"先別|不打算|不用做任何事|不催")  # a row he put on hold is not passed on to send
+CHECKED = re.compile(r"查核\s*[:：]")
+DRIVE = re.compile(r"[A-Za-z]:[\\/]")
+PATH_END = re.compile(r"[；;、，,（(）)`\n]")
+SLACK = 60  # seconds a check record may be older than the file it checked (it is written right after reading it)
+
+
+def _paths(part):
+    """The local paths in a cell part: each runs from a drive letter to a separator; a path may hold spaces, so trailing
+    words ("x.md 檔尾事實表") are cut back to the longest prefix that exists. [(path text, Path or None)]."""
+    out = []
+    starts = [m.start() for m in DRIVE.finditer(part)]
+    for i, s in enumerate(starts):
+        tok = part[s:starts[i + 1] if i + 1 < len(starts) else len(part)]
+        e = PATH_END.search(tok)
+        tok = (tok[:e.start()] if e else tok).strip().rstrip("。.")
+        cands = [tok] + [tok[:j].rstrip() for j in range(len(tok) - 1, 2, -1) if tok[j] == " "]
+        out.append((tok, next((Path(c) for c in cands if Path(c).exists()), None)))
+    return out
+
+
+def _newest(p):
+    """(last change, what changed): a file, or a folder and the files right in it (adding or editing a file there)."""
+    try:
+        ts = [(p.stat().st_mtime, p)]
+        if p.is_dir():
+            ts += [(c.stat().st_mtime, c) for c in p.iterdir() if c.is_file()]
+        return max(ts)
+    except OSError:
+        return (0.0, p)
+
+
+def _hm(t):
+    return datetime.datetime.fromtimestamp(t).strftime("%m-%d %H:%M")
+
+
+def unchecked(text, touched=None, me=None):
+    """Rows of the first to-do table with a files column that ask the user to send, paste, pay or submit and whose check
+    does not cover what he sends: no 查核：, a 查核 file missing, or a listed file changed after the newest 查核 file.
+    Rows he put on hold are skipped. TOUCHED / ME pick rows as in undated(). ["row head: why", ...]."""
+    out, col, topic = [], None, None
+    for line in (text or "").splitlines():
+        if not line.lstrip().startswith("|"):
+            if col is not None:
+                break
+            continue
+        cells = _cells(line)
+        if col is None:
+            heads = [i for i, c in enumerate(cells) if FILES_HEAD.search(c)]
+            if heads:
+                col = heads[0]
+                topic = next((i for i, c in enumerate(cells) if TOPIC_HEAD.match(c)), None)
+            continue
+        if set("".join(cells)) <= set("-: ") or len(cells) <= col:
+            continue
+        head = cells[0]
+        mine = me is not None and topic is not None and len(cells) > topic and cells[topic] == me
+        if (touched is not None or me is not None) and not (mine or (touched and head[:24] and head[:24] in touched)):
+            continue
+        if not ASK_SEND.search(head) or HOLD.search(head):
+            continue
+        name = re.sub(r"^(?:\s*[（(【][^）)】]*[）)】])+", "", head.replace("**", "")).strip(" ：:")[:40]  # no leading notes
+        parts = CHECKED.split(cells[col], maxsplit=1)
+        if len(parts) < 2:
+            out.append("%s: no 查核：" % name)
+            continue
+        sent = [p for _, p in _paths(parts[0]) if p]
+        same = {str(p.resolve()).lower() for p in sent}
+        checks = [(t, p) for t, p in _paths(parts[1]) if not p or str(p.resolve()).lower() not in same]
+        gone = [t for t, p in checks if not p]
+        if gone or not checks:
+            out.append("%s: 查核 file missing: %s" % (name, Path(gone[0]).name if gone else "(no path after 查核：)"))
+            continue
+        last = max(_newest(p)[0] for _, p in checks)
+        newer = sorted((x for x in map(_newest, sent) if x[0] > last + SLACK), reverse=True)
+        if newer:
+            t, f = newer[0]
+            where = f.name if f in sent else "%s/%s" % (f.parent.name, f.name)
+            out.append("%s: %s changed %s, after the newest 查核 (%s)" % (name, where, _hm(t), _hm(last)))
+    return out
+
+
+CHECK_NOTE = ("[todo_checked] In the user's to-do list these rows ask him to send, paste, pay or submit, and their 查核 "
+              "does not cover what he would send: {rows}. Do not tell him to do them yet: have the topic check the current "
+              "files and put the record's path after 查核： in that row first (owner 11-26 「叫我傳之後要叫我先別傳」; "
+              "11-27 「你要叫我繳費卻沒有檢查要送出的東西正不正確」).")
+
+
+def check_note(text, touched=None, me=None, who=""):
+    """todo_checked: the note for rows unchecked() names, or "" (modes.todo_checked: off, log, warn = default)."""
+    m = mode("todo_checked", "warn")
+    if m == "off":
+        return ""
+    rows = unchecked(text, touched, me)
+    if not rows:
+        return ""
+    log("todo_checked", "%s: %s: %s" % (m, who or me, " | ".join(rows)[:400]))
+    more = " (and %d more row(s))" % (len(rows) - 5) if len(rows) > 5 else ""
+    return CHECK_NOTE.format(rows="; ".join(rows[:5]) + more) if m in ("warn", "block") else ""
+
+
+def todo_check(what, inp, cwd):
+    """After a to-do write: check_note for the rows it touched (or this topic's rows)."""
+    if not (what or "").startswith("todo"):
+        return ""
+    me = topic_of(cwd)
+    try:
+        if me is None and Path(cwd).resolve() == (home() / "entry").resolve():
+            me = "entry"
+        target = Path(str(inp.get("file_path"))) if inp.get("file_path") else todo_file()
+        text = target.read_text(encoding="utf-8")
+    except Exception:
+        return ""
+    return check_note(text, json.dumps(inp, ensure_ascii=False), me, me)
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--replay":
         replay(sys.argv[2:])
         return
-    if len(sys.argv) >= 3 and sys.argv[1] == "--dates":
-        for r in undated(Path(sys.argv[2]).read_text(encoding="utf-8")):
+    if len(sys.argv) >= 3 and sys.argv[1] in ("--dates", "--checked"):
+        for r in (undated if sys.argv[1] == "--dates" else unchecked)(Path(sys.argv[2]).read_text(encoding="utf-8")):
             print(r)
         return
     data = read_input()
@@ -503,7 +632,7 @@ def main():
         name, inp = str(data.get("tool_name") or ""), data.get("tool_input") or {}
         changed = changed_by(path, data.get("tool_use_id"), str(inp.get("command") or ""), cwd) if name in SHELL_TOOLS else None
         what = classify(name, inp, {}, changed)
-        dated = due_note(what, inp, cwd)
+        dated = "\n".join(x for x in (due_note(what, inp, cwd), todo_check(what, inp, cwd)) if x)
         if m == "off" or not topic_of(cwd) or not what or not path:
             if dated:
                 add_context("PostToolUse", dated)
