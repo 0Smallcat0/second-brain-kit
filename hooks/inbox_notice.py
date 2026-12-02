@@ -4,9 +4,9 @@
 A manager session is simply Claude started inside <SBK_HOME>/managers/<name>/. This hook
 notices that folder, and tells Claude (a) the unticked lines in <SBK_HOME>/inbox/<name>.md
 and (b) how many open items its task.md has. In the entry folder it shows the tracker
-summary instead. At SessionStart it always shows; on later prompts only when something new
-arrived. Nothing is blocked. Off by default (Basic has no topic sessions); Advanced turns it on
-with config.json "modes": {"inbox_notice": "warn"}.
+summary instead. At SessionStart (also after compaction) it shows all of it; a later prompt gets
+only the lines this session was not shown yet (new inbox lines; for the entry, items newly done).
+Nothing is blocked. Off by default (Basic has no topic sessions); Advanced turns it on with config.json "modes": {"inbox_notice": "warn"}.
 
 At SessionStart (startup, resume, clear, fork and after compaction) it also puts the notes folder's own
 rule file (AGENTS.md) into the conversation, word for word. A session under <SBK_HOME> has the notes
@@ -15,10 +15,11 @@ CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 is set, and even then does not fo
 it (tested on 2.1.33x: a CLAUDE.md that is only "@AGENTS.md" brings nothing). "Read its AGENTS.md
 first" in the session's CLAUDE.md was only a sentence; a program does it now.
 """
-import hashlib
+import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -86,6 +87,7 @@ def main():
     parts = []
     if role == "manager":
         inbox = open_lines(home() / "inbox" / (name + ".md"))
+        news = inbox
         tasks = open_lines(home() / "managers" / name / "task.md", limit=0)
         if inbox:
             parts.append("Inbox from the entry (%d new). Move each into task.md, then tick it "
@@ -105,6 +107,7 @@ def main():
                     done.append(l.strip()[:200])
         except Exception:
             pass
+        news = done
         parts.append("Tracker (ledger.md): %d items not closed. Run ledger.py list, route each to a topic "
                      "session, and close only with evidence." % n)
         if done:
@@ -112,19 +115,35 @@ def main():
                          "holds, ledger.py verify Lxxxx --evidence \"what you opened\" and send the user one result "
                          "message (the result itself, not a report):\n%s" % (len(done), "\n".join(done[:10])))
     text = "\n".join(parts)
-    sig = hashlib.md5(text.encode("utf-8")).hexdigest()
-    state = home() / "state" / ("inbox_" + role + "_" + str(name) + ".txt")
-    if event != "SessionStart":
-        try:
-            if state.read_text(encoding="utf-8") == sig:
-                return
-        except Exception:
-            pass
+    # A prompt repeats nothing the conversation already has (L1077 D3: the count and the whole done list went out
+    # again on 525 of 506 entry turns): only lines this session was not shown yet. Everything comes again at
+    # SessionStart, which also runs after compaction.
+    sid = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("session_id") or ""))[:60]
+    state = home() / "state" / ("inbox_" + role + "_" + str(name) + ".json")
+    try:
+        seen = json.loads(state.read_text(encoding="utf-8"))
+    except Exception:
+        seen = {}
+    now = time.time()
+    seen = {k: v for k, v in (seen.items() if isinstance(seen, dict) else [])
+            if isinstance(v, dict) and now - float(v.get("ts") or 0) < 14 * 86400}
+    before = set((seen.get(sid) or {}).get("shown") or [])
+    seen[sid] = {"shown": news, "ts": now}
     try:
         state.parent.mkdir(parents=True, exist_ok=True)
-        state.write_text(sig, encoding="utf-8")
+        state.write_text(json.dumps(seen, ensure_ascii=False), encoding="utf-8")
     except Exception:
         pass
+    if event != "SessionStart":
+        new = [l for l in news if l not in before]
+        if not new:
+            return
+        if role == "manager":
+            text = ("Inbox from the entry (%d new). Move each into task.md, then tick it in the inbox file:\n%s"
+                    % (len(new), "\n".join(new)))
+        else:
+            text = ("Newly done by a topic session (%d new, %d waiting for your check in all); check each as the "
+                    "start-up notice says:\n%s" % (len(new), len(news), "\n".join(new[:10])))
     rules = vault_rules(CAP - len(text) - 2) if event == "SessionStart" else ""
     if rules:
         text = text + "\n\n" + rules

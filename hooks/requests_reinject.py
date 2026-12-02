@@ -6,7 +6,7 @@ word for word, so the original requests are never reduced to a paraphrase. The f
 saved to <SBK_HOME>/requests/<session>.md.
 
 UserPromptSubmit (hand-over): when the conversation carries more than config "handover_tokens"
-(default 150000) tokens, tell Claude once (and again every further 50000) to write the hand-over
+(default 150000) tokens, tell Claude once (again only after compaction) to write the hand-over
 into ONE fixed task.md (<SBK_HOME>/task.md for the Basic main conversation, <SBK_HOME>/entry/task.md
 for the entry), save the user's words to <SBK_HOME>/requests/<session>.md, and record both in
 <SBK_HOME>/state/handover.json. This is for conversations in a window (the Basic main conversation,
@@ -32,7 +32,6 @@ from _common import (HANDOVER_KEEP, add_context, config, conversation_tokens, fi
 
 CAP = 8000          # additionalContext is limited to about 10000 characters
 PER_MESSAGE = 1500
-STEP = 50000
 
 
 def collect(path):
@@ -178,15 +177,16 @@ def handover_notice(data, sid):
         # its start on 2026-11-28); compaction keeps it going until then
         log("requests_reinject", "hand-over not asked: %d tokens, started %d min ago" % (n, age))
         return
-    level = (n - limit) // STEP
+    # once per session: the notice stays in the conversation until it is compacted (L1077 D3: a repeat every
+    # 50k tokens was 13 of the entry's 59 notices in 6 days); compaction forgets it (forget_notice)
     state = home() / "state" / "handover_notice.json"
     try:
         seen = json.loads(state.read_text(encoding="utf-8"))
     except Exception:
         seen = {}
-    if seen.get(sid, -1) >= level:
+    if sid in seen:
         return
-    seen[sid] = level
+    seen[sid] = 1
     try:
         state.parent.mkdir(parents=True, exist_ok=True)
         state.write_text(json.dumps(seen), encoding="utf-8")
@@ -247,6 +247,17 @@ def handover_notice(data, sid):
     log("requests_reinject", "hand-over notice at %d tokens" % n)
 
 
+def forget_notice(sid):
+    """After compaction the hand-over notice is no longer in the conversation: let it come once more."""
+    state = home() / "state" / "handover_notice.json"
+    try:
+        seen = json.loads(state.read_text(encoding="utf-8"))
+        if seen.pop(sid, None) is not None:
+            state.write_text(json.dumps(seen), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def main():
     data = read_input()
     if mode("requests_reinject", "warn") == "off":
@@ -256,6 +267,7 @@ def main():
         return handover_notice(data, sid)
     if data.get("source") in ("startup", "resume", "clear", "fork"):
         return handover_pickup(data)
+    forget_notice(sid)
     path = data.get("transcript_path")
     if not path:
         return

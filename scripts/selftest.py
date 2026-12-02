@@ -1599,6 +1599,13 @@ def main():
         (home / "inbox" / "study.md").open("a", encoding="utf-8").write("- [ ] L0099 one more line\n")
         rc, out, _ = run([H / "inbox_notice.py"], {"cwd": str(home / "managers" / "study"), "hook_event_name": "UserPromptSubmit"}, envr)
         check("inbox: a later prompt shows the new line without repeating the rules", "L0099" in out and "RULE-KIWI" not in out, out)
+        check("inbox: a later prompt shows only the line not shown before (L1077 D3)",
+              "summarise chapter 3" not in out and "open items" not in out, out)
+        (home / "managers" / "study" / "task.md").open("a", encoding="utf-8").write("- [ ] another step\n")
+        rc, out, _ = run([H / "inbox_notice.py"], {"cwd": str(home / "managers" / "study"), "hook_event_name": "UserPromptSubmit"}, envr)
+        check("inbox: a prompt after an open-task count change alone gets nothing (L1077 D3)", out.strip() == "", out)
+        tf = home / "managers" / "study" / "task.md"
+        tf.write_text(tf.read_text(encoding="utf-8").replace("- [ ] another step\n", ""), encoding="utf-8")
         (rv / "AGENTS.md").write_text("\n".join("line %04d of the rules, forty characters long" % i for i in range(400)), encoding="utf-8")
         rc, out, _ = run([H / "inbox_notice.py"], {"cwd": str(home / "managers" / "study"), "hook_event_name": "SessionStart"}, envr)
         ctx = (json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else "")
@@ -2521,6 +2528,14 @@ def main():
               "hand over" in out and "continue" in out and "task.md" in out, out)
         rc, out, _ = run([H / "requests_reinject.py"], evh, envw)
         check("hook requests_reinject: the hand-over notice comes once per 50k", out.strip() == "", out)
+        jl(tt, [user("keep the budget under 200"), usage(240000)])
+        rc, out, _ = run([H / "requests_reinject.py"], evh, envw)
+        check("hook requests_reinject: 90k further on, the notice still in the conversation is not sent again (L1077 D3)",
+              out.strip() == "", out)
+        run([H / "requests_reinject.py"], {"session_id": "w1", "hook_event_name": "SessionStart", "source": "compact",
+                                           "transcript_path": str(tt)}, envw)
+        rc, out, _ = run([H / "requests_reinject.py"], evh, envw)
+        check("hook requests_reinject: after compaction the notice comes once more", "hand over" in out, out)
         jl(tt, [user("hi"), usage(20000)])
         rc, out, _ = run([H / "requests_reinject.py"], dict(evh, session_id="w2"), envw)
         check("hook requests_reinject: quiet below the threshold", out.strip() == "", out)
@@ -3038,6 +3053,19 @@ def main():
                          dict(env, SBK_MODE_INBOX_NOTICE="warn"))
         check("inbox: the entry sees items a topic closed, waiting for its own check",
               "waiting for your check (" in out and lid6 in out, out)
+        envn = dict(env, SBK_MODE_INBOX_NOTICE="warn")
+        eup = {"cwd": str(home / "entry"), "hook_event_name": "UserPromptSubmit"}
+        run([L, "add", "an item the entry routes later", "--done-when", "x", "--said", "y"], env=env)
+        rc, out, _ = run([H / "inbox_notice.py"], eup, envn)
+        check("inbox: an entry prompt after a tracker count change alone gets nothing (L1077 D3)", out.strip() == "", out)
+        rc, out, _ = run([L, "add", "summarise chapter 8", "--done-when", "one page", "--said", "第八章"], env=env)
+        lid8 = out.strip()
+        run([L, "done", lid8, "--evidence", "notes/21-06 chapter 8.md written"], env=env)
+        rc, out, _ = run([H / "inbox_notice.py"], eup, envn)
+        check("inbox: an entry prompt gets only the newly done item, not the count or the ones it saw (L1077 D3)",
+              lid8 in out and lid6 not in out and "items not closed" not in out, out)
+        rc, out, _ = run([H / "inbox_notice.py"], eup, envn)
+        check("inbox: ...and the next prompt nothing", out.strip() == "", out)
         rc, out, err = run([L, "verify", lid6, "--evidence", "opened 21-06, both chapters there"], env=env)
         check("ledger: verify closes it after the entry opened the evidence",
               rc == 0 and ("- %s | verified |" % lid6) in (home / "ledger.md").read_text(encoding="utf-8"), out + err)
