@@ -883,6 +883,33 @@ def v8_tests(tmp, cfg):
         rc, out, _ = run([H / "read_whole.py"], {"tool_name": "Bash", "cwd": str(v), "tool_input": {"command": cmd}}, env)
         check("v8 item 15: shell rule is about the note itself: '%s' %s" % (cmd, "denied" if expect else "allowed"),
               ('"permissionDecision": "deny"' in out) == expect, out)
+    # the shell rule is about a note in the vault (an entry denied 42 reads of its own task.md, owner-todo.md, request
+    # files in 6 days because the vault was named elsewhere in the command); a search is a lookup; the entry may read
+    # part of an index or log note (config "append_only", the JDex index, the AI note), other sessions read it whole
+    (hm / "entry").mkdir(exist_ok=True)
+    put_cfg(append_only=["log.md"])
+    lg = v / "log.md"
+    lg.write_text("".join("entry %d\n" % i for i in range(1, 401)), encoding="utf-8")
+    om = base / "task.md"
+    om.write_text("x\n" * 50, encoding="utf-8")
+    for cwd, cmd, expect in [
+        (v, "tail -3 %s" % om.as_posix(), False),
+        (hm / "entry", "sed -n 1,8p task.md && ls %s" % v.as_posix(), False),
+        (v, "Select-String -Path log.md -Pattern x | Select-Object -Last 2", False),
+        (hm / "entry", 'tail -20 "%s"' % lg.as_posix(), False),
+        (hm, 'tail -20 "%s"' % lg.as_posix(), True),
+        (hm, 'cd "%s" && head -5 "%s"' % (nt.parent.as_posix(), nt.name), True),
+        (hm / "entry", 'head -5 "%s"' % nt.as_posix(), True),
+    ]:
+        rc, out, _ = run([H / "read_whole.py"], {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": cmd}}, env)
+        check("read_whole: only a note in the vault is refused: '%s' in %s %s" % (cmd[-60:], cwd.name, "denied" if expect else "allowed"),
+              ('"permissionDecision": "deny"' in out) == expect, out)
+    for cwd, expect in [(hm / "entry", False), (hm, True)]:
+        rc, out, err = run([H / "read_whole.py"], {"hook_event_name": "PostToolUse", "tool_name": "Read", "cwd": str(cwd),
+                                                   "tool_input": {"file_path": str(lg), "offset": 300, "limit": 40}}, env)
+        check("read_whole: a part of an append-only note is %s in %s" % ("nagged" if expect else "fine", cwd.name),
+              ("You have lines 300-339" in out) == expect, out + err)
+    put_cfg()
 
     # ---- item 16: the block names the vault by absolute path and shows Core stance before the yes ----
     cl = (KIT / "templates" / "CLAUDE.md").read_text(encoding="utf-8")
