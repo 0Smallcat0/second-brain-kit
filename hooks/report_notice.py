@@ -22,8 +22,9 @@ session is never stopped, see blocking()); mode warn only writes the turn to the
 Only in a topic session (its folder is <SBK_HOME>/managers/<name>, not the entry's). Modes (config.json
 modes.report_notice): off; log (only logs/report_notice.log); warn (default: the note, Stop logs); block (warn + Stop).
 A shell step is a to-do write when the file changed while it ran (its start from the transcript): a script that never
-names owner-todo.md counts (seen: `python upd.py` wrote a row), a grep with 2>/dev/null does not. Replay reads only the
-command.
+names owner-todo.md counts (seen: `python upd.py` wrote a row), a grep with 2>/dev/null does not. Stop takes a shell
+step as a to-do write only if that PostToolUse check logged it so (its tool call id in the log), not from the command
+text. Replay reads only the command (without text that `cat`/`tee` save to another file).
 
 todo_dates (same PostToolUse, also in the entry; modes.todo_dates: off, log, warn = default): after a to-do write, the
 rows of the to-do table it touched (row head in the tool input, or the topic column naming this session) whose deadline
@@ -68,7 +69,9 @@ TAB_TEXT = re.compile(r'tabId:? (\d+): "(?:[^"\\]|\\.)*" \("([^"]+)"\)')
 TAB_JSON = re.compile(r'"tabId":(\d+),"title":"(?:[^"\\]|\\.)*","url":"([^"]+)"')
 CHROME = "mcp__claude-in-chrome__"
 CLICKS = {"left_click", "double_click", "triple_click", "key"}
-TODO_WRITE = re.compile(r"(?i)write|open\(.*['\"][wa]|(?<![\d&])>>?(?!&)|Set-Content|Add-Content|Out-File|sed -i")  # 2>/dev/null, 2>&1 are not writes
+# 2>/dev/null, 2>&1 are not writes; nor LastWriteTime or Write-Host (12-03: a Get-Content of the list stopped a turn)
+TODO_WRITE = re.compile(r"(?i)(?<![\w-])write(?!-(?:host|output|error|warning|verbose|debug|information|progress)\b)"
+                        r"|open\(.*['\"][wa]|(?<![\d&])>>?(?!&)|Set-Content|Add-Content|Out-File|sed -i|(?<![\w-])tee\s")
 FRESH = 900  # seconds: only a to-do file changed this recently makes a shell step look up when it began
 
 # todo_dates: a deadline cell's dates and the words that name who set them
@@ -200,7 +203,7 @@ def changed_by(path, tid, cmd="", cwd=None):
     if not todo_changed(started):
         return False
     cmd = cmd or ""
-    return (any(t in cmd for t in TODO_FILES) and bool(TODO_WRITE.search(cmd))) or runs_todo_script(cmd, recs, cwd)
+    return names_todo_write(cmd) or runs_todo_script(cmd, recs, cwd)
 
 
 HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1([^\n]*)\n")
@@ -226,6 +229,50 @@ def run_part(cmd):
     return "".join(out) + cmd[pos:]
 
 
+DATA_PROG = re.compile(r"(?i)^(?:cat|tee)\b")
+
+
+def todo_text(cmd):
+    """The command as the to-do check reads it: without the bodies of heredocs that `cat` or `tee` save to a file
+    (that text is data; the file it goes to stays in the command). A script body fed to python or a shell stays: it
+    may write the list. Seen 12-02 (pc): `cat > handover.py <<'EOF'` whose text named owner-todo.md stopped two turns."""
+    out, pos = [], 0
+    while True:
+        m = HEREDOC.search(cmd, pos)
+        if not m:
+            break
+        end = re.compile(r"(?m)^[ \t]*" + re.escape(m.group(2)) + r"[ \t]*$").search(cmd, m.end())
+        stop = end.start() if end else len(cmd)
+        prog = re.split(r"[;&|(`]|\$\(", cmd[:m.start()].rsplit("\n", 1)[-1])[-1].strip()
+        out.append(cmd[pos:m.end()] if DATA_PROG.match(prog) else cmd[pos:stop])
+        pos = stop
+    return "".join(out) + cmd[pos:]
+
+
+def names_todo_write(cmd):
+    """The command text names the to-do file and writes something."""
+    cmd = todo_text(cmd or "")
+    return any(t in cmd for t in TODO_FILES) and bool(TODO_WRITE.search(cmd))
+
+
+def todo_ids(path):
+    """The tool calls of transcript PATH that the step-time check (PostToolUse, which saw the file change) logged as
+    a to-do write. Stop reads these instead of judging the command text again: 12-02..03, five of ten Stop blocks
+    for 'to-do list was changed' were steps that only named the file (a read, a script that wrote task.md, another
+    session's write)."""
+    p = home() / "logs" / "report_notice.log"
+    try:
+        with open(p, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 400000))
+            data = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return set()
+    key = ": %s: todo:" % path
+    return {m.group(1) for line in data.splitlines() if key in line and ": step" in line
+            for m in [re.search(r" \[tid=([^\]\s]+)\]\s*$", line)] if m}
+
+
 def classify(name, inp, urls, changed=None):
     """What the step changed for the user (one line), or None. CHANGED (shell steps that just ran, from changed_by):
     whether the to-do file changed during the step; None = judge by the command (replay can only read that)."""
@@ -236,7 +283,7 @@ def classify(name, inp, urls, changed=None):
         return None
     if name in SHELL_TOOLS:
         cmd = str(inp.get("command") or "")
-        if changed or (changed is None and any(t in cmd for t in TODO_FILES) and TODO_WRITE.search(cmd)):
+        if changed or (changed is None and names_todo_write(cmd)):
             return "todo: the user's to-do list was changed"
         cmd = run_part(cmd)  # the to-do check above keeps the whole text: a heredoc script may write the list
         if CLOSE.search(cmd):
@@ -341,9 +388,10 @@ def tail(path, size=3000000):
             yield rec
 
 
-def steps(records, urls=None, skip_id=None):
+def steps(records, urls=None, skip_id=None, todo=None):
     """Walk transcript records: yields ("turn", ts, text) at each user message, ("step", ts, what) for a step the
-    user can see, ("told", ts, "") for a message to the entry. SKIP_ID: the tool call being judged right now."""
+    user can see, ("told", ts, "") for a message to the entry. SKIP_ID: the tool call being judged right now.
+    TODO: the shell calls the step-time check logged as to-do writes (todo_ids); None = judge the command text."""
     urls = {} if urls is None else urls
     for rec in records:
         ts = str(rec.get("timestamp") or "")
@@ -356,7 +404,9 @@ def steps(records, urls=None, skip_id=None):
             if to_entry(b.get("name"), b.get("input")):
                 yield "told", ts, ""
                 continue
-            what = classify(str(b.get("name") or ""), b.get("input"), urls)
+            name = str(b.get("name") or "")
+            what = classify(name, b.get("input"), urls,
+                            (b.get("id") in todo) if todo is not None and name in SHELL_TOOLS else None)
             if what:
                 yield "step", ts, what
         learn_urls(rec, urls)
@@ -404,10 +454,36 @@ def blocking(left, topic):
     return [w for w in left if w.split(":")[0] in HARD]
 
 
-def untold(records):
-    """The steps of the last turn that came after its last message to the entry."""
+def unlogged_writes(records, todo):
+    """Shell calls with no step-time line (their PostToolUse check never ran: 12-02 a hung hook got 7,818 of them
+    cancelled) whose command names a to-do write and while which the to-do file last changed."""
+    p = todo_file()
+    try:
+        mt = p.stat().st_mtime if p else 0
+    except OSError:
+        mt = 0
+    if not mt:
+        return set()
+    began, ended = {}, {}
+    for rec in records:
+        for b in assistant_blocks(rec):
+            if (b.get("type") == "tool_use" and str(b.get("name") or "") in SHELL_TOOLS and b.get("id") not in todo
+                    and names_todo_write(str((b.get("input") or {}).get("command") or ""))):
+                began[b.get("id")] = _secs(rec.get("timestamp"))
+        content = (rec.get("message") or {}).get("content") if rec.get("type") == "user" else None
+        for b in content if isinstance(content, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in began:
+                ended[b["tool_use_id"]] = _secs(rec.get("timestamp"))
+    return {i for i, s in began.items() if s and ended.get(i) and s - 2 <= mt <= ended[i] + 5}
+
+
+def untold(records, todo=None):
+    """The steps of the last turn that came after its last message to the entry (TODO as in steps)."""
+    if todo is not None:
+        records = list(records)
+        todo = set(todo) | unlogged_writes(records, todo)
     left = []
-    for kind, _, what in steps(records):
+    for kind, _, what in steps(records, todo=todo):
         if kind == "turn" or kind == "told":
             left = []
         else:
@@ -675,7 +751,8 @@ def main():
             if not what:
                 return
         give = notes.note(time.time())
-        log("report_notice", "%s: step%s: %s: %s" % (m, "" if give else " (noted already)", path, what))
+        log("report_notice", "%s: step%s: %s: %s [tid=%s]" % (m, "" if give else " (noted already)", path, what[:200],
+                                                               data.get("tool_use_id") or "-"))
         text = [NOTE.format(what=what, entry=SHOWN)] if m in ("warn", "block") and give else []
         if dated:
             text.append(dated)
@@ -686,7 +763,7 @@ def main():
             return
         if data.get("stop_hook_active") or not path:
             return
-        left = untold(tail(path))
+        left = untold(tail(path), todo_ids(path))
         if not left:
             return
         hard = blocking(left, topic_of(cwd))

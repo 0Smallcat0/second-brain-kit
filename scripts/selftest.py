@@ -1484,6 +1484,48 @@ def main():
         os.utime(tpath, (t_old, t_old))
         rc, out, _ = rn([u0, upd, tl("now", "Bash", run_py, 3)], run_py)
         check("report_notice: ... but not when the list changed before that step began", rc == 0 and out.strip() == "", out)
+        todo_rows(("Third talk files", "12/3 14:10（draft 11/30 前）", "contest"))  # the list changed just now
+        look = {"command": "Get-ChildItem C:/x | Select-Object Name,LastWriteTime | Out-String; Get-Content owner-todo.md -TotalCount 15"}
+        rc, out, _ = rn([u0, tl("now", "PowerShell", look, 3)], look, name="PowerShell")
+        check("report_notice: a read of the list that also prints LastWriteTime is not a write though the list changed "
+              "meanwhile (12-03 pc: it stopped a turn)", rc == 0 and out.strip() == "", out)
+        saved = {"command": "cat > handover.py <<'EOF'\nP = 'owner-todo.md'\nopen('task.md', 'w').write(P)\nEOF\necho saved"}
+        rc, out, _ = rn([u0, tl("now", "Bash", saved, 3)], saved)
+        check("report_notice: a script text saved with cat <<'EOF' that names the list is not a write of it (12-02 pc)",
+              rc == 0 and out.strip() == "", out)
+        fed = {"command": "python - <<'EOF'\nP = 'owner-todo.md'\nopen(P, 'a').write('')\nEOF"}
+        rc, out, _ = rn([u0, tl("now", "Bash", fed, 3)], fed)
+        check("report_notice: ... but a script fed to python in a heredoc that writes the list is", rc == 0
+              and "to-do list was changed" in out, out)
+        named = {"command": "python - <<'EOF'\nopen('task.md', 'w').write('do not touch owner-todo.md')\nEOF"}
+        stop_b = {"hook_event_name": "Stop", "transcript_path": str(rt), "cwd": str(tdir)}
+        jl(rt, [u0, tl("s9", "Bash", named, 100), result()])
+        rc, out, _ = run([RN], stop_b, envr)
+        check("report_notice: Stop in block mode passes a shell step that only names the list when the step-time check "
+              "did not log it as a write (12-02..03: 5 of 10 such stops were false)", rc == 0 and out.strip() == "", out)
+        todo_rows(("Third talk files", "12/3 14:10（draft 11/30 前）", "contest"))
+        rc, out, _ = rn([u0, tl("s1", "Bash", fed, 3)], fed, tid="s1")
+        jl(rt, [u0, tl("s1", "Bash", fed, 3), result()])
+        rc, out, _ = run([RN], stop_b, envr)
+        check("report_notice: ... and stops the turn for a shell step the step-time check logged as a write",
+              rc == 0 and '"decision": "block"' in out and "to-do list" in out, out)
+        jl(rt, [u0, tl("e1", "Edit", ed, 100), result()])
+        rc, out, _ = run([RN], stop_b, envr)
+        check("report_notice: ... and for an Edit of the list", rc == 0 and '"decision": "block"' in out, out)
+
+        def res(tid, ago):
+            r = result()
+            r["message"]["content"][0]["tool_use_id"] = tid
+            return at(ago, r)
+        os.utime(tpath, (time.time() - 60, time.time() - 60))  # the list changed 60 s ago
+        jl(rt, [u0, tl("n1", "Bash", fed, 70), res("n1", 50)])
+        rc, out, _ = run([RN], stop_b, envr)
+        check("report_notice: ... and for a shell write of the list whose step-time check never ran, when the list "
+              "changed while it ran (12-02: 7,818 PostToolUse runs cancelled by a hung hook)",
+              rc == 0 and '"decision": "block"' in out and "to-do list" in out, out)
+        jl(rt, [u0, tl("n2", "Bash", fed, 300), res("n2", 280)])
+        rc, out, _ = run([RN], stop_b, envr)
+        check("report_notice: ... but not when the list changed after that step ended", rc == 0 and out.strip() == "", out)
 
         # ---- todo_checked: a row asking him to send names a check record newer than what he sends (seen 11-26..28:
         # told to send or pay, then told to wait; 12-02 a row said checked while its PDFs were remade after the check) ----
