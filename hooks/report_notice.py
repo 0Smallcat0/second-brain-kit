@@ -203,6 +203,29 @@ def changed_by(path, tid, cmd="", cwd=None):
     return (any(t in cmd for t in TODO_FILES) and bool(TODO_WRITE.search(cmd))) or runs_todo_script(cmd, recs, cwd)
 
 
+HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1([^\n]*)\n")
+SHELL_PROG = re.compile(r"(?i)^(?:\w+=\S*\s+)*(?:\S*[/\\])?(?:sh|bash|zsh|pwsh|powershell)(?:\.exe)?(?![\w.-])")
+PIPE_SHELL = re.compile(r"(?i)\|\s*(?:\S*[/\\])?(?:sh|bash|zsh|pwsh|powershell)(?:\.exe)?(?![\w.-])")
+
+
+def run_part(cmd):
+    """The command without the bodies of its heredocs, except a body fed to a shell (that body runs as commands).
+    Seen 12-01 (contest): a Now text written with `cat > now.md <<'EOF'` and a `python - <<'EOF'` script that
+    rewrote task.md both held the words 'python.exe -X utf8 post.py' as data and were counted as a post."""
+    out, pos = [], 0
+    while True:
+        m = HEREDOC.search(cmd, pos)
+        if not m:
+            break
+        end = re.compile(r"(?m)^[ \t]*" + re.escape(m.group(2)) + r"[ \t]*$").search(cmd, m.end())
+        stop = end.start() if end else len(cmd)
+        prog = re.split(r"[;&|(`]|\$\(", cmd[:m.start()].rsplit("\n", 1)[-1])[-1].strip()
+        fed = SHELL_PROG.match(prog) or PIPE_SHELL.search(m.group(3))
+        out.append(cmd[pos:stop] if fed else cmd[pos:m.end()])
+        pos = stop
+    return "".join(out) + cmd[pos:]
+
+
 def classify(name, inp, urls, changed=None):
     """What the step changed for the user (one line), or None. CHANGED (shell steps that just ran, from changed_by):
     whether the to-do file changed during the step; None = judge by the command (replay can only read that)."""
@@ -215,6 +238,7 @@ def classify(name, inp, urls, changed=None):
         cmd = str(inp.get("command") or "")
         if changed or (changed is None and any(t in cmd for t in TODO_FILES) and TODO_WRITE.search(cmd)):
             return "todo: the user's to-do list was changed"
+        cmd = run_part(cmd)  # the to-do check above keeps the whole text: a heredoc script may write the list
         if CLOSE.search(cmd):
             return "closed: " + cmd[cmd.find("ledger.py"):][:80].split("--evidence")[0].strip()
         m = OUT.search(cmd)
@@ -272,7 +296,7 @@ def to_entry(name, inp):
     inp = inp or {}
     if name == "SendMessage":
         return REF.sub("", str(inp.get("to") or "")).strip() in ENTRY
-    return name in SHELL_TOOLS and bool(SEND_PY.search(str(inp.get("command") or "")))
+    return name in SHELL_TOOLS and bool(SEND_PY.search(run_part(str(inp.get("command") or ""))))
 
 
 def sub_urls(path, agent_id, urls):

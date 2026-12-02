@@ -1321,6 +1321,18 @@ def main():
         check("report_notice: running session.py push entry is a message to the entry", rc == 0 and "ledger.py done" in out, out)
         rc, out, _ = rn([u0], {"command": "py ../../bin/ledger.py done L0995 --evidence \"read back\""})
         check("report_notice: 'py ledger.py done' (the Windows launcher) is a closing step", rc == 0 and "ledger.py done" in out, out)
+        # seen 12-01 (contest): heredoc bodies that only held the words of a post were counted as a post
+        rc, out, _ = rn([u0], {"command": "python -X utf8 - <<'EOF'\np='task.md'\ns=open(p).read()\n"
+                                          "s=s.replace('x', '- next: python.exe -X utf8 post.py --channel general')\nEOF"})
+        check("report_notice: a python script in a heredoc that only names post.py in its text is not a step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0], {"command": "cat > \"C:/x/tmp/now.md\" <<'EOF'\n## Now\n- bot: venv/Scripts/python.exe -X utf8 post.py at 09:00\nEOF"})
+        check("report_notice: a text written with cat <<'EOF' that mentions post.py is not a step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0], {"command": "git commit -q -m \"$(cat <<'EOF'\nbot: python post.py retries; ledger.py done L0995\nEOF\n)\" -- bot.py"})
+        check("report_notice: a commit message in a heredoc that names post.py or ledger.py done is not a step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0], {"command": "bash <<'EOF'\ncd D:/bot && venv/Scripts/python.exe -X utf8 post.py --channel general\nEOF"})
+        check("report_notice: a heredoc fed to a shell runs its lines: a post there is a step", rc == 0 and "post.py" in out, out)
+        rc, out, _ = rn([u0], {"command": "cat <<'EOF' | sh\npython post.py --channel general\nEOF"})
+        check("report_notice: a heredoc piped into sh runs its lines: a post there is a step", rc == 0 and "post.py" in out, out)
         rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), at(60, user("bot is in"))], done)
         check("report_notice: a new message from the user starts a new stretch", rc == 0 and "report_notice" in out, out)
         nav = lambda tid, url: tl(tid, "mcp__claude-in-chrome__navigate", {"tabId": 5, "url": url}, 300)
