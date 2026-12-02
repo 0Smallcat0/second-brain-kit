@@ -20,7 +20,8 @@ be replaced by a fresh one at any time:
      items one line each under Closed, the long text appended to task-archive.md);
   b) once task.md has changed and the session is idle, the user's words (and the messages it got from
      the entry) are copied out of its transcript into old-<id>-words.md in its folder;
-  c) the old session is stopped and removed from the list (its transcript stays on disk);
+  c) the old session is stopped and removed from the list (its transcript stays on disk); Closed lines of
+     task.md and ticked inbox lines older than a day move to archive files (slim.py), so the fresh one reads less;
   d) a new session with the same name starts and reads task.md and the words file first.
 Results: RENEWED, BUSY (it is working; try later), NO-HANDOVER (task.md did not change in time; the
 old session is kept), NOT-RUNNING.
@@ -315,6 +316,16 @@ def replace(name, old):
         time.sleep(2)
     session.archive_cloud(old["id"], acct)  # its row in the Claude app would stay as a second, "Offline" one
     session.run_claude(["rm", old["id"]], timeout=60, account=acct)
+    # a fresh session reads its whole task.md first and ticks inbox lines (reading the whole inbox file);
+    # with day-old Closed and ticked lines left in, it reached the threshold again after a turn or two
+    size = "task.md ?"
+    try:
+        import slim
+        moved = slim.closed(d / "task.md")
+        size = "task.md %d chars (%d Closed chars moved), inbox %d chars moved" % (
+            len(slim._read(d / "task.md")), moved, slim.inbox(name))
+    except Exception as e:  # never block a renewal on the trim
+        size = "slim failed: %r" % (e,)
     first = ("You take over from the earlier conversation %s of this session (its transcript is kept; "
              "claude --resume %s finds it). Read task.md and %s first (the user's words and the last "
              "replies), then carry on with what task.md lists as open; if nothing is open, stop and wait."
@@ -336,7 +347,7 @@ def replace(name, old):
         if name != "entry":
             send.deliver(name, "Your renewal did not start a new conversation. " + first, "RENEW")
         return "RENEW-FAILED: %s stopped, the new one did not start (its work waits in task.md and the inbox)" % name
-    return "RENEWED: %s %s -> %s, %d user messages kept in %s" % (name, old["id"], new["id"], n, out)
+    return "RENEWED: %s %s -> %s, %d user messages kept in %s; %s" % (name, old["id"], new["id"], n, out, size)
 
 
 DUE = "handover_due.json"

@@ -14,7 +14,12 @@ MODES = {"off", "log", "warn", "ask", "deny", "block"}
 # of Now once kept an open item only as a date-line mention and it was not done for 11 hours (12-01).
 HANDOVER_KEEP = ("Before you stop, go through every open item of the old Now and Requests by its number and "
                  "name: each must still have its own open line in the new Now or Requests, or a line under "
-                 "\"Closed\" with its result; an item left only as a date, an alarm or a file name counts as gone.")
+                 "\"Closed\" with its result; an item left only as a date, an alarm or a file name counts as gone. "
+                 # the fresh conversation reads all of task.md first; one grew to 120k characters (Now 40k, one
+                 # line 6k) and fresh sessions reached the hand-over threshold within 15 minutes
+                 "Size: the fresh conversation reads the whole file first, so keep Now under 6,000 characters "
+                 "and each Requests item under 1,500: keep its open steps, decisions and the user's verbatim "
+                 "words; move its history, evidence and past attempts to task-archive.md.")
 
 # The shell tools: on Windows Claude Code routes shell commands through PowerShell when that tool is
 # enabled, so a hook that matches only "Bash" never sees them (code.claude.com hooks page, PowerShell).

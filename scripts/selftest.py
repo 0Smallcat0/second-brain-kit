@@ -1245,6 +1245,52 @@ EOF''']
     check("v8 item 20: every numbered Chinese folder or file name in the templates is one the name map has", not stray, stray)
 
 
+def slim_tests(tmp):
+    """entry/slim.py: what a fresh session reads first (task.md, its inbox file) loses day-old finished lines."""
+    hs = tmp / "slimhome"
+    (hs / "managers" / "t").mkdir(parents=True)
+    (hs / "inbox").mkdir()
+    task = hs / "managers" / "t" / "task.md"
+    old = "".join("- 2026-11-%02d: L9%03d finished, result written to the notes %s\r\n  evidence: read back\r\n"
+                  % (10 + k % 18, k, "x" * 60) for k in range(30))
+    head = "# t - task.md\r\n\r\n## Now\r\n- 11-20 L9500 still open (an old date outside Closed stays)\r\n\r\n## Closed\r\n"
+    tail = "- 12-03: L9100 finished today\r\n- [x] 12-02 L9101 finished yesterday\r\n- L9102 undated line\r\n\r\n## Later\r\n- L9600 stays\r\n"
+    task.write_bytes((head + old + tail).encode("utf-8"))
+    small = hs / "managers" / "t" / "small.md"
+    small.write_bytes(b"## Closed\r\n- 2026-11-01: L9700 short\r\n")
+    (hs / "inbox" / "t.md").write_text(
+        "# Inbox for t\n- [x] L9001 | 2026-11-30T10:00 | old ticked\n- [x] L9002 | 2026-12-02T10:00 | yesterday ticked\n"
+        "- [ ] L9003 | 2026-11-20T10:00 | old unticked\n", encoding="utf-8")
+    code = ("import sys, json, datetime; sys.path.insert(0, %r); import slim\n"
+            "now = datetime.datetime(2026, 12, 3, 9, 0)\n"
+            "print(json.dumps([slim.closed(%r, now), slim.closed(%r, now), slim.closed(%r, now), slim.inbox('t', now), slim.inbox('t', now)]))"
+            % (str(KIT / "entry"), str(task), str(task), str(small)))
+    rc, out, err = run(["-c", code], env={"SBK_HOME": str(hs)})
+    try:
+        c1, c2, c3, i1, i2 = json.loads(out.strip().splitlines()[-1])
+    except Exception:
+        c1 = c2 = c3 = i1 = i2 = -1
+    t = task.read_bytes().decode("utf-8")
+    arch = (task.parent / "task-archive.md").read_bytes().decode("utf-8") if (task.parent / "task-archive.md").exists() else ""
+    check("slim: Closed lines older than a day (with their continuation lines) move to task-archive.md; today's and "
+          "yesterday's stay, Now and later sections are untouched, one pointer line is left",
+          c1 > 1500 and "L9029" in arch and "L9000" in arch and "evidence: read back" in arch and "L9029" not in t
+          and "L9100" in t and "L9101" in t and "L9500" in t and "L9600" in t and t.count("Older closed lines: task-archive.md") == 1,
+          out + err + t[:400])
+    check("slim: the file keeps CRLF endings; a second run moves nothing; under 1,500 characters to move is left alone",
+          t.count("\n") == t.count("\r\n") and c2 == 0 and c3 == 0
+          and small.read_bytes() == b"## Closed\r\n- 2026-11-01: L9700 short\r\n", (c2, c3))
+    ib = (hs / "inbox" / "t.md").read_text(encoding="utf-8")
+    ia = (hs / "inbox" / "archive" / "t.md").read_text(encoding="utf-8") if (hs / "inbox" / "archive" / "t.md").exists() else ""
+    check("slim: ticked inbox lines older than a day move to inbox/archive; yesterday's ticked and every unticked line stay",
+          i1 > 0 and i2 == 0 and "L9001" in ia and "L9001" not in ib and "L9002" in ib and "L9003" in ib, out + err + ib)
+    hsrc = (KIT / "entry" / "handover.py").read_text(encoding="utf-8")
+    asrc = (KIT / "entry" / "alarm.py").read_text(encoding="utf-8")
+    check("slim: handover.replace() trims before the fresh session starts; the alarm target 'slim' runs slim.daily()",
+          hsrc.index("slim.closed(d / \"task.md\")") < hsrc.index("rc = session.open_session(name, first")
+          and 'if to == "slim"' in asrc and "slim.daily(now)" in asrc, "")
+
+
 def main():
     keep = "--keep" in sys.argv
     tmp = Path(tempfile.mkdtemp(prefix="sbk-selftest-"))
@@ -3200,6 +3246,7 @@ def main():
         level_tests(tmp, cfg)
         learn_loop_tests(tmp, cfg)
         v8_tests(tmp, cfg)
+        slim_tests(tmp)
 
         # ---- vault tools ----
         rc, out, _ = run([KIT / "scripts" / "gen_jdex.py", "--root", vault], env=env)

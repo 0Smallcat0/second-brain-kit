@@ -24,7 +24,8 @@ Firing first writes: to "entry" a tracker item (ledger.md), to a session (mainte
 line in its inbox. The same unfinished alarm is never added twice, so a missed reply cannot make
 alarms pile up. Then, with live routing (config "routing": "live"), the work goes in at once: into
 the running session, or the session is started in the background (session.py, same path as the
-entry's routing). "handover" runs handover.py check (long conversations hand over to fresh ones).
+entry's routing). "handover" runs handover.py check (long conversations hand over to fresh ones);
+"slim" runs slim.daily() (day-old ticked inbox lines and Closed lines move to archive files).
 
 Cost: the tick itself reads local files and uses no Claude quota. Only starting or messaging a
 session does, so those are limited by config "wake_limits" {"per_day": N, "min_gap_min": M}: at most
@@ -156,6 +157,9 @@ def fire(row, late=False, now=None):
     if to == "handover":
         import handover
         return handover.check_all()
+    if to == "slim":  # day-old ticked inbox lines and Closed lines to archive files (slim.py)
+        import slim
+        return slim.daily(now)
     if to == "entry":
         mark = "[alarm %s]" % row["id"]
         with ledger.locked():
