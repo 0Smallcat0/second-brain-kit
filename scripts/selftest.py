@@ -3232,7 +3232,14 @@ def main():
         check("config template: Basic level, history not read until the user says yes, modes", cfg.get("level") == "basic" and cfg.get("read_history") is False and cfg["modes"] == {
             "vault_guard": "ask", "read_whole": "deny", "requests_reinject": "warn",
             "stop_evidence": "log", "report_notice": "warn", "todo_dates": "warn", "vault_snapshot": "warn", "usage_warn": "off", "inbox_notice": "off",
-            "level_notice": "warn", "learn_notice": "warn"}, cfg)
+            "level_notice": "warn", "learn_notice": "warn", "ask_guard": "deny", "path_escape": "log", "reply_lang": "log",
+            "windows_left": "log"}, cfg)
+        # every hook and every mode key is in the safety pages (four wired hooks were in neither until 12-03)
+        hook_names = sorted(p.stem for p in (KIT / "hooks").glob("*.py") if not p.stem.startswith("_"))
+        for doc in (KIT / "docs" / "SAFETY.md", KIT / "docs" / "zh-TW" / "安全與資料.md"):
+            dt = doc.read_text(encoding="utf-8")
+            missing = [n for n in sorted(set(hook_names) | set(cfg["modes"])) if "`%s`" % n not in dt]
+            check("docs: %s names every hook and mode key" % doc.name, not missing, missing)
         home2 = tmp / "home2"
         (home2 / "managers" / "study").mkdir(parents=True)
         (home2 / "inbox").mkdir()

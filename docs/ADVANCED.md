@@ -100,7 +100,7 @@ flowchart LR
   Mnt -.->|"preferences, read first"| Vault
   Mnt -.->|"new hook, log mode first"| Hooks
   Topics -.->|by kind of work| Res["Outside resources<br/>only what you ticked"]
-  Hooks{{"<b>Hooks</b> in every session<br/>vault_guard · read_whole · requests_reinject · stop_evidence<br/>level_notice · learn_notice · inbox_notice · usage_warn"}} -.- Entry
+  Hooks{{"<b>Hooks</b> in every session<br/>vault_guard · read_whole · requests_reinject · stop_evidence<br/>report_notice · todo_dates · level_notice · learn_notice<br/>inbox_notice · usage_warn · vault_snapshot<br/>ask_guard · path_escape · reply_lang · windows_left"}} -.- Entry
 ```
 
 What each hook does (Basic on/off; Full switches on the ones marked):
@@ -114,6 +114,11 @@ What each hook does (Basic on/off; Full switches on the ones marked):
 - `learn_notice` - when your message reads like a correction or a confirmation, reminds Claude to write one line in the 和 AI 協作 note; at the start of a conversation (and after it is summarised) puts the note's sorted preferences into it. Basic: on (`"learn_notice": "warn"`; `log` only counts, `off` stops it).
 - `inbox_notice` - when a session opens, and at each message, shows the work waiting in its inbox; in the entry, also the items done and waiting for its check. Basic: off; Full sessions switch it on (A1).
 - `usage_warn` - warns once when your weekly Claude usage passes 80%. Basic: off; on only if you ask (A3).
+- `vault_snapshot` - when each reply ends, commits the notes Claude changed in the notes folder (local git only, never pushed), so an older version can be brought back. Basic: on.
+- `ask_guard` - in a background session, when your last message is more than 10 minutes old (config `ask_present_min`), refuses Claude's question dialog: a dialog holds the whole session until you answer, so Claude asks in plain text instead and goes on with the rest. Basic: on (`deny`).
+- `path_escape` - notices a Windows path written inside the code of a command (a heredoc fed to python, `python -c "..."`), where the backslashes turn into control characters; the fix is to write the script to a file, or use forward slashes. Basic: on (`log`, a log line only); `deny` refuses the command.
+- `reply_lang` - when the `language` in config.json is Chinese, notices a reply to you written in English. Basic: on (`log`, a log line only); `block` stops the entry once and asks for the same reply in your language.
+- `windows_left` - on Windows (with psutil installed), at the end of each reply lists the windows this session opened and left on your screen (never browsers, explorer or console windows). Basic: on (`log`, a log line only); `block` closes them.
 
 <details><summary>Drawn version</summary>
 

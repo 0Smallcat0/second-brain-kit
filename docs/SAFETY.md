@@ -2,7 +2,7 @@
 
 [繁體中文](zh-TW/安全與資料.md) · [Back to the README](../README.md)
 
-The nine safety checks and where your data lives.
+The fifteen safety checks and where your data lives.
 
 ## The safety checks
 
@@ -19,6 +19,10 @@ The safety checks (hooks) are small programs Claude Code runs automatically, for
 - `inbox_notice` - shows the work waiting in a Full session's inbox, and in the entry the work done and waiting for its check. Basic: off (on with the Full sessions).
 - `usage_warn` - warns once when your weekly Claude usage passes 80%. Basic: off (on if you ask).
 - `vault_snapshot` - when each reply ends, commits the notes Claude changed in the notes folder (local git only, never pushed), so an older version can be brought back. Basic: on.
+- `ask_guard` - in a background session, when your last message is more than 10 minutes old (config `ask_present_min`), refuses Claude's question dialog: a dialog holds the whole session until you answer, so Claude asks in plain text instead and goes on with the rest. Basic: on (`deny`).
+- `path_escape` - notices a Windows path written inside the code of a command (a heredoc fed to python, `python -c "..."`), where the backslashes turn into control characters; the fix is to write the script to a file, or use forward slashes. Basic: on (`log`, a log line only); `deny` refuses the command.
+- `reply_lang` - when the `language` in config.json is Chinese, notices a reply to you written in English. Basic: on (`log`, a log line only); `block` stops the entry once and asks for the same reply in your language.
+- `windows_left` - on Windows (with psutil installed), at the end of each reply lists the windows this session opened and left on your screen (never browsers, explorer or console windows). Basic: on (`log`, a log line only); `block` closes them.
 
 ## Where your data lives
 
