@@ -271,6 +271,14 @@ def main():
         replay(sys.argv[2:])
         return
     data = read_input()
+    try:  # the user is asleep: nothing that waits for a UAC or password prompt (asleep.py)
+        import asleep
+        why = asleep.guard(data)
+    except Exception:
+        why = None
+    if why:
+        pretool("deny", why)
+        return
     name, inp = data.get("tool_name"), data.get("tool_input") or {}
     mc = mode("clock_time", "log")
     if mc != "off":

@@ -1133,6 +1133,53 @@ EOF''']
     quiet = not pe(refused[0], "log")
     n1 = len(pe_log.read_text(encoding="utf-8").splitlines()) if pe_log.exists() else 0
     check("path_escape: log mode lets the call run and writes one line", quiet and n1 == n0 + 1, [quiet, n0, n1])
+    # asleep_uac (12-04: a user going to bed asked that nothing waiting for a person be raised overnight). The
+    # elevating words are split so that this file, read by the guard when it is run, does not match itself.
+    ra, vb = "Run" + "As", "-Ver" + "b"
+    sl = base / "asleep.json"
+
+    def zz(cmd, tool="PowerShell", m="deny", cwd=None):
+        rc, out, _ = run([H / "path_escape.py"], {"tool_name": tool, "tool_input": {"command": cmd},
+                                                  "cwd": str(cwd or base)},
+                         dict(envr, SBK_ASLEEP_STATE=str(sl), SBK_MODE_ASLEEP_UAC=m, SBK_MODE_PATH_ESCAPE="off",
+                              SBK_MODE_CLOCK_TIME="off"))
+        return '"deny"' in out
+    elev = "Start-Process powershell %s %s -ArgumentList '-File x.ps1'" % (vb, ra)
+    (base / "fix.ps1").write_text("Start-Process reg.exe %s %s -ArgumentList 'add HKLM\\x'\n" % (vb, ra),
+                                  encoding="utf-8")
+    sl.write_text(json.dumps({"since": "2026-12-04T00:22:00", "words": "going to bed", "by": "selftest"}),
+                  encoding="utf-8")
+    (base / "bin").mkdir(exist_ok=True)
+    shutil.copy2(H / "asleep.py", base / "bin" / "asleep.py")  # the copy the entry runs (SETUP copies it to bin/)
+    on = [zz(elev), zz("win" + "get install Git.Git", "Bash"), zz("powershell -File fix.ps1", cwd=base),
+          zz("msi" + "exec /i a.msi /passive"), zz("nir" + "cmd elevate cmd /c x.bat", "Bash")]
+    off_on = [zz("Get-ChildItem C:/x"), zz('python bin/ledger.py add "next time ask before %s %s"' % (vb, ra)),
+              zz("Select-String -Path fix.ps1 -Pattern x", cwd=base), zz("powershell -File fix.ps1 -DryRun", cwd=base),
+              zz(elev, m="log"), zz("python bin/asleep.py off", "Bash", cwd=base),
+              zz('echo "we should elevate this later"', "Bash")]
+    sl.unlink()
+    off = [zz(elev), zz("powershell -File fix.ps1", cwd=base)]
+    check("asleep_uac: while the user sleeps an elevated start, winget, msiexec, an elevate tool and a script file that "
+          "elevates are refused; a plain command, prose given to ledger.py or echo, a script only searched or run "
+          "-DryRun, the bin/ copy of asleep.py itself, and log mode are let through; awake, nothing is refused",
+          all(on) and not any(off_on) and not any(off), [on, off_on, off])
+    ups = lambda p: {"hook_event_name": "UserPromptSubmit", "session_id": "selftest", "prompt": p,
+                     "cwd": str(base), "transcript_path": ""}
+    ez = dict(envr, SBK_ASLEEP_STATE=str(sl), SBK_MODE_REQUESTS_REINJECT="off")
+    run([H / "requests_reinject.py"], ups("ok, I'm going to bed now"), ez)
+    s1 = sl.exists()
+    run([H / "requests_reinject.py"], ups("one more thing: check the log too"), ez)
+    s2 = sl.exists()
+    run([H / "requests_reinject.py"], ups('<cross-session-message from="entry">x</cross-session-message>'), ez)
+    old = json.loads(sl.read_text(encoding="utf-8")) if sl.exists() else {}
+    sl.write_text(json.dumps(dict(old, since="2026-12-03T23:00:00")), encoding="utf-8")
+    run([H / "requests_reinject.py"], ups('<cross-session-message from="entry">x</cross-session-message>'), ez)
+    s3 = sl.exists()
+    run([H / "requests_reinject.py"], ups("morning, where are we?"), ez)
+    s4 = sl.exists()
+    check("asleep: the user's good night sets the state (also with requests_reinject off); a message within ten "
+          "minutes and a message from another session keep it; their next own message later clears it",
+          s1 and s2 and s3 and not s4, [s1, s2, s3, s4])
     # clock_time (12-01..12-03: an approximate time written before its window began, e.g. "10:2x" at 10:14)
     def ck(name, inp, m="deny"):
         rc, out, _ = run([H / "path_escape.py"], {"tool_name": name, "tool_input": inp},
@@ -3275,7 +3322,7 @@ def main():
             "vault_guard": "ask", "read_whole": "deny", "requests_reinject": "warn",
             "stop_evidence": "log", "report_notice": "warn", "todo_dates": "warn", "vault_snapshot": "warn", "usage_warn": "off", "inbox_notice": "off",
             "level_notice": "warn", "learn_notice": "warn", "ask_guard": "deny", "path_escape": "log", "clock_time": "log", "reply_lang": "log",
-            "windows_left": "log"}, cfg)
+            "windows_left": "log", "asleep_uac": "deny"}, cfg)
         # every hook and every mode key is in the safety pages (four wired hooks were in neither until 12-03)
         hook_names = sorted(p.stem for p in (KIT / "hooks").glob("*.py") if not p.stem.startswith("_"))
         for doc in (KIT / "docs" / "SAFETY.md", KIT / "docs" / "zh-TW" / "安全與資料.md"):

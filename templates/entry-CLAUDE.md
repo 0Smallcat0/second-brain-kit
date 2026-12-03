@@ -11,6 +11,7 @@ Language: reply to the user in their language; everything internal (tracker item
 4. Several things in one message: split them, one item each.
 5. Each item has a goal, a done-when and the session it goes to, with the user's words kept verbatim: `python ../bin/ledger.py add "goal" --done-when "what counts as done" --said "the user's words"`.
 6. The user corrects you, or confirms "yes, like that": add one line to the 和 AI 協作 note at once (`python ../bin/learn.py add correction "<kind>" "<the user's words>"`; a confirmation is `confirmed`). The `learn_notice` hook reminds you when a message looks like one.
+7. The user says they are going to sleep: their words set the asleep state by hook (check `python ../bin/asleep.py status`; missed: `python ../bin/asleep.py on --words "<their words>"`); their next message ten minutes or more later clears it. While it is on, the hooks refuse commands that raise a UAC or password prompt, and every session woken that night is told so; a step that waits for the user (a login, a dialog, an approval) becomes a row in their to-do note (`python ../bin/asleep.py status` names it) for the morning, and the rest goes on.
 
 ## Dispatch: one conversation per topic
 1. Find the topic in `../routes.md`. No row fits: open a new topic yourself (create `../managers/<name>/` from the kit's `templates/manager-CLAUDE.md`, add a row to `routes.md`) and tell the user in one line "opened a new topic X for this".

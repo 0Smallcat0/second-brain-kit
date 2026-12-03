@@ -31,7 +31,8 @@
     "path_escape": "log",
     "clock_time": "log",
     "reply_lang": "log",
-    "windows_left": "log"
+    "windows_left": "log",
+    "asleep_uac": "deny"
   },
   "names": {
       "sys_dir": "00-09 系統與索引",

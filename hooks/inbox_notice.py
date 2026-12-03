@@ -114,6 +114,21 @@ def main():
             parts.append("Done by a topic session, waiting for your check (%d). Open the evidence itself; if it "
                          "holds, ledger.py verify Lxxxx --evidence \"what you opened\" and send the user one result "
                          "message (the result itself, not a report):\n%s" % (len(done), "\n".join(done[:10])))
+    sleep = ""
+    try:  # the user is asleep (asleep.py): every session woken tonight hears it once
+        import asleep
+        d = asleep.state()
+        if d:
+            sleep = ("The user is asleep (since %s, their words 「%s」). Until their next message nothing may wait for "
+                     "a person: no UAC or password prompt (the hooks refuse those), no login page, dialog or "
+                     "notification put on their screen. Such a step becomes a row in %s for the morning; go on "
+                     "with the rest." % (str(d.get("since"))[5:16].replace("T", " "), (d.get("words") or "")[:100],
+                                         asleep.todo_place()))
+    except Exception:
+        sleep = ""
+    if sleep:
+        parts.insert(0, sleep)
+        news = list(news) + [sleep]
     text = "\n".join(parts)
     # A prompt repeats nothing the conversation already has (L1077 D3: the count and the whole done list went out
     # again on 525 of 506 entry turns): only lines this session was not shown yet. Everything comes again at
@@ -138,12 +153,17 @@ def main():
         new = [l for l in news if l not in before]
         if not new:
             return
-        if role == "manager":
+        head = [sleep] if sleep and sleep in new else []
+        new = [l for l in new if l != sleep]
+        if not new:
+            text = ""
+        elif role == "manager":
             text = ("Inbox from the entry (%d new). Move each into task.md, then tick it in the inbox file:\n%s"
                     % (len(new), "\n".join(new)))
         else:
             text = ("Newly done by a topic session (%d new, %d waiting for your check in all); check each as the "
-                    "start-up notice says:\n%s" % (len(new), len(news), "\n".join(new[:10])))
+                    "start-up notice says:\n%s" % (len(new), len(news) - (1 if sleep else 0), "\n".join(new[:10])))
+        text = "\n".join(head + ([text] if text else []))
     rules = vault_rules(CAP - len(text) - 2) if event == "SessionStart" else ""
     if rules:
         text = text + "\n\n" + rules

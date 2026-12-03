@@ -260,6 +260,12 @@ def forget_notice(sid):
 
 def main():
     data = read_input()
+    if data.get("hook_event_name") == "UserPromptSubmit":
+        try:  # the user's own prompt sets or clears the asleep state (asleep.py, its own mode); prints nothing
+            import asleep
+            asleep.on_prompt(data)
+        except Exception:
+            pass
     if mode("requests_reinject", "warn") == "off":
         return
     sid = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("session_id") or "session"))[:60] or "session"
