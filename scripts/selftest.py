@@ -1102,7 +1102,7 @@ def v8_tests(tmp, cfg):
     refused = [r'''python - <<'EOF'
 p = "C:\\Users\\x\\a.txt"
 EOF''', r'''python -X utf8 -c "open('D:\\notes\\a.md')"''', r'''cat > t.py <<'EOF'
-print("D:\\_ai\\fourbar")
+print("D:\\_x\\figures")
 EOF''', r'''cat <<'EOF' | python3 -
 s = 'C:\Users\x'
 EOF''', r'''python - <<'EOF'
@@ -2232,11 +2232,11 @@ def main():
         check("session resume: a dead row left 'blocked' by a reboot is continued (one with no transcript is skipped)",
               out.strip() == "blockedt", out + err)
         # the session list keeps one row per topic: dead rows beside a live or later one are removed (12-01: two
-        # 'AI 比賽' rows, a dead blocked one beside the live one, and two '入口' rows)
+        # rows of one topic, a dead blocked one beside the live one, and two '入口' rows)
         agents.write_text(json.dumps([
-            {"id": "c_dead", "name": "AI 比賽", "state": "blocked", "kind": "background", "cwd": str(hw / "managers" / "study"),
+            {"id": "c_dead", "name": "study", "state": "blocked", "kind": "background", "cwd": str(hw / "managers" / "study"),
              "startedAt": 1, "sessionId": "blockedt"},
-            {"pid": 9, "id": "c_live", "name": "AI 比賽", "status": "busy", "state": "working", "kind": "background",
+            {"pid": 9, "id": "c_live", "name": "study", "status": "busy", "state": "working", "kind": "background",
              "cwd": str(hw / "managers" / "study"), "startedAt": 2, "sessionId": "c-live"},
             {"id": "e_old", "name": "入口", "state": "stopped", "kind": "background", "cwd": str(hw / "entry"),
              "startedAt": 3, "sessionId": "dup"},

@@ -672,7 +672,7 @@ def tick(now):
     if session.cfg().get("routing") == "live" or session.dry():
         for line in session.dedupe():
             print("DUPLICATE: " + line)
-        for line in session.prune():  # dead rows beside a newer one (12-01: two 'AI 比賽', two '入口' rows)
+        for line in session.prune():  # dead rows beside a newer one (12-01: two rows of one topic, two of the entry)
             print("OLD ROW: " + line)
     drain(now)
     said = owner_words(now)

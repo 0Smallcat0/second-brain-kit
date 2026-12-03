@@ -757,7 +757,7 @@ def old_rows(rows=None):
 
 def prune(rows=None, apply=True, name=None):
     """Remove the older rows of each topic (or of NAME) from the session list; their transcripts stay. The tick
-    runs it: the entry's list showed two 'AI 比賽' and two '入口' rows on 12-01 (a dead blocked row beside a fresh
+    runs it: the entry's list showed two rows of one topic and two of the entry on 12-01 (a dead blocked row beside a fresh
     one, and an older dead entry row), and only `session.py names` removed such rows before."""
     said = []
     for r in old_rows(rows):
