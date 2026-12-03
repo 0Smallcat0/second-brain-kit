@@ -1305,11 +1305,20 @@ def slim_tests(tmp):
         c1 = c2 = c3 = i1 = i2 = -1
     t = task.read_bytes().decode("utf-8")
     arch = (task.parent / "task-archive.md").read_bytes().decode("utf-8") if (task.parent / "task-archive.md").exists() else ""
-    check("slim: Closed lines older than a day (with their continuation lines) move to task-archive.md; today's and "
-          "yesterday's stay, Now and later sections are untouched, one pointer line is left",
+    check("slim: Closed lines from before today (with their continuation lines) move to task-archive.md; today's "
+          "stay, Now and later sections are untouched, one pointer line is left",
           c1 > 1500 and "L9029" in arch and "L9000" in arch and "evidence: read back" in arch and "L9029" not in t
-          and "L9100" in t and "L9101" in t and "L9500" in t and "L9600" in t and t.count("Older closed lines: task-archive.md") == 1,
+          and "L9100" in t and "L9101" not in t and "L9101" in arch and "L9500" in t and "L9600" in t
+          and t.count("Older closed lines: task-archive.md") == 1,
           out + err + t[:400])
+    night = hs / "managers" / "t" / "night.md"
+    night.write_bytes((head + old + "- 12-02: L9201 closed at 23:00\r\n- 12-03: L9202 closed at 01:30\r\n").encode("utf-8"))
+    code2 = ("import sys, datetime; sys.path.insert(0, %r); import slim\n"
+             "print(slim.closed(%r, datetime.datetime(2026, 12, 3, 2, 0)))" % (str(KIT / "entry"), str(night)))
+    rc2, out2, err2 = run(["-c", code2], env={"SBK_HOME": str(hs)})
+    tn = night.read_bytes().decode("utf-8")
+    check("slim: at 02:00 the lines closed the evening before stay with today's (a day starts at DAY_STARTS)",
+          "L9029" not in tn and "L9201" in tn and "L9202" in tn, out2 + err2 + tn[-300:])
     check("slim: the file keeps CRLF endings; a second run moves nothing; under 1,500 characters to move is left alone",
           t.count("\n") == t.count("\r\n") and c2 == 0 and c3 == 0
           and small.read_bytes() == b"## Closed\r\n- 2026-11-01: L9700 short\r\n", (c2, c3))

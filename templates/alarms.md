@@ -28,4 +28,4 @@ Plan defaults (set at install): Pro, API or not sure: M01 only. Max and higher: 
 | M01 | weekly sun 20:00 | maintenance | Weekly review (learning loop): learn.py trend; group the week's corrections and confirmations by kind into preferences, skills and hook proposals; find missed items and "done" without evidence; clean old lines |
 | T01 | monthly 1 10:00 | maintenance | Re-check the outside resources table (channels.md): only what the user has |
 | H01 | daily 21:30 | handover | Long background conversations hand over to fresh ones |
-| H02 | daily 05:20 | slim | Day-old ticked inbox lines and Closed lines move to archive files (slim.py) |
+| H02 | daily 05:20 | slim | Ticked inbox lines older than a day and Closed lines from before today move to archive files (slim.py) |

@@ -21,7 +21,8 @@ be replaced by a fresh one at any time:
   b) once task.md has changed and the session is idle, the user's words (and the messages it got from
      the entry) are copied out of its transcript into old-<id>-words.md in its folder;
   c) the old session is stopped and removed from the list (its transcript stays on disk); Closed lines of
-     task.md and ticked inbox lines older than a day move to archive files (slim.py), so the fresh one reads less;
+     task.md from before today and ticked inbox lines older than a day move to archive files (slim.py), so the
+     fresh one reads less;
   d) a new session with the same name starts and reads task.md and the words file first.
 Results: RENEWED, BUSY (it is working; try later), NO-HANDOVER (task.md did not change in time; the
 old session is kept), NOT-RUNNING.
@@ -317,7 +318,7 @@ def replace(name, old):
     session.archive_cloud(old["id"], acct)  # its row in the Claude app would stay as a second, "Offline" one
     session.run_claude(["rm", old["id"]], timeout=60, account=acct)
     # a fresh session reads its whole task.md first and ticks inbox lines (reading the whole inbox file);
-    # with day-old Closed and ticked lines left in, it reached the threshold again after a turn or two
+    # with old Closed and ticked lines left in, it reached the threshold again after a turn or two
     size = "task.md ?"
     try:
         import slim

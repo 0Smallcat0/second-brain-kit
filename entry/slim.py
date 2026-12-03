@@ -7,9 +7,10 @@ inbox file; one task.md had grown to 120k characters (49k of them Closed lines, 
 files held 57-149k characters of ticked lines next to under 1.5k of open ones. Such a session reached the
 hand-over threshold after a turn or two and compacted instead of working.
 
-    closed(task_md)  lines under task.md's "Closed" heading dated before yesterday (and anything past the newest
+    closed(task_md)  lines under task.md's "Closed" heading dated before today (and anything past the newest
                      KEEP_CLOSED characters) move to task-archive.md next to it; one pointer line stays. Now,
-                     Requests and every other section are left as they are.
+                     Requests and every other section are left as they are. A day starts at DAY_STARTS o'clock,
+                     so a hand-over at 02:00 keeps the lines closed the evening before.
     inbox(name)      ticked inbox lines whose time is before yesterday move to inbox/archive/<name>.md.
 handover.replace() runs both after the old conversation stopped and before the fresh one starts; an alarm row
 with target "slim" runs daily(). Nothing is deleted: moved text is appended to the archive files.
@@ -25,7 +26,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import send  # noqa: E402
 
-KEEP_CLOSED = 8000      # characters of recent Closed lines that stay in task.md
+KEEP_CLOSED = 3000      # characters of today's Closed lines that stay in task.md (finished work lives in the
+                        # tracker and task-archive.md; a fresh session needs today's few lines, not yesterday's)
+DAY_STARTS = 5          # hour: Closed lines from the evening before stay until then (before the 05:20 slim alarm)
 MIN_MOVE = 1500         # moving less is not worth the pointer line and a changed file under the session
 CLOSED_HEAD = re.compile(r"^#+\s*Closed\b")
 HEAD = re.compile(r"^#{1,2}\s")
@@ -39,7 +42,13 @@ def _folder(name):
 
 
 def _cutoff(now):
+    """Inbox lines: ticked ones from yesterday on stay."""
     return (now - datetime.timedelta(days=1)).date()
+
+
+def _closed_cutoff(now):
+    """Closed lines: those of the working day stay (today's, and before DAY_STARTS also yesterday's)."""
+    return (now - datetime.timedelta(hours=DAY_STARTS)).date()
 
 
 def _date(line, today):
@@ -105,7 +114,7 @@ def closed(task, now=None, dry=False, _again=True):
     lead = []
     while body and not body[0].startswith("- "):
         lead.append(body.pop(0))
-    today, cut = now.date(), _cutoff(now)
+    today, cut = now.date(), _closed_cutoff(now)
     keep, move, used = [], [], 0
     for it in _items(body):
         head = it[0].rstrip("\r\n")
@@ -200,7 +209,7 @@ def daily(now=None):
             continue
         if c or i:
             out.append("%s Closed %d, inbox %d chars" % (n, c, i))
-    return "slim: " + ("; ".join(out) if out else "nothing older than a day")
+    return "slim: " + ("; ".join(out) if out else "nothing to move")
 
 
 if __name__ == "__main__":
