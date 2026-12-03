@@ -117,6 +117,12 @@
             "command": "sh \"__KIT__/run.sh\" vault_guard.py",
             "timeout": 10,
             "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" path_escape.py",
+            "timeout": 10,
+            "onFailure": "continue"
           }
         ]
       },

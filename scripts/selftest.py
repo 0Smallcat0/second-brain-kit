@@ -1133,6 +1133,39 @@ EOF''']
     quiet = not pe(refused[0], "log")
     n1 = len(pe_log.read_text(encoding="utf-8").splitlines()) if pe_log.exists() else 0
     check("path_escape: log mode lets the call run and writes one line", quiet and n1 == n0 + 1, [quiet, n0, n1])
+    # clock_time (12-01..12-03: an approximate time written before its window began, e.g. "10:2x" at 10:14)
+    def ck(name, inp, m="deny"):
+        rc, out, _ = run([H / "path_escape.py"], {"tool_name": name, "tool_input": inp},
+                         dict(envr, SBK_MODE_CLOCK_TIME=m, SBK_MODE_PATH_ESCAPE="off"))
+        return '"deny"' in out
+    now = datetime.datetime.now()
+    def tens(t):
+        return t.strftime("%H:") + str(t.minute // 10) + "x"
+    soon, gone = tens(now + datetime.timedelta(minutes=20)), tens(now - datetime.timedelta(minutes=20))
+    kept = base / "clock-kept.md"
+    kept.write_text("took over %s\n" % soon, encoding="utf-8")
+    c_ref = [ck("Bash", {"command": 'echo "took over %s" >> log.md' % soon}),
+             ck("Write", {"file_path": str(base / "clock-new.md"), "content": "took over %s\n" % soon}),
+             ck("Edit", {"file_path": str(kept), "old_string": "a", "new_string": "done %s" % soon}),
+             ck("MultiEdit", {"file_path": str(kept), "edits": [{"old_string": "a", "new_string": "done %s" % soon}]})]
+    c_ok = [ck("Bash", {"command": 'echo "took over %s" >> log.md' % gone}),
+            ck("Bash", {"command": "sed -i 's/%s/12:00/' log.md" % soon}),
+            ck("Bash", {"command": "grep -n '%s' log.md" % soon}),
+            ck("Edit", {"file_path": str(kept), "old_string": "took over %s" % soon, "new_string": "took over %s, done" % soon}),
+            ck("Write", {"file_path": str(kept), "content": "took over %s\nmore\n" % soon}),
+            ck("Write", {"file_path": str(base / "clock-q.md"), "content": "the wrong time `%s` was written\n" % soon}),
+            ck("Read", {"file_path": str(kept)})]
+    check("clock_time: an approximate time whose window starts within the hour is refused when newly written (Bash, Write, "
+          "Edit, MultiEdit); a past window, a sed/grep pattern, a time already in old_string or in the file, a quoted "
+          "time and other tools are left alone", all(c_ref) and not any(c_ok), [soon, gone, c_ref, c_ok])
+    ck_log = rh / "logs" / "clock_time.log"
+    n0 = len(ck_log.read_text(encoding="utf-8").splitlines()) if ck_log.exists() else 0
+    quiet = not ck("Bash", {"command": 'echo "took over %s"' % soon}, "log")
+    n1 = len(ck_log.read_text(encoding="utf-8").splitlines()) if ck_log.exists() else 0
+    off = not ck("Bash", {"command": 'echo "took over %s"' % soon}, "off")
+    n2 = len(ck_log.read_text(encoding="utf-8").splitlines()) if ck_log.exists() else 0
+    check("clock_time: log mode lets the call run and writes one line; off writes nothing",
+          quiet and n1 == n0 + 1 and off and n2 == n1, [quiet, n0, n1, off, n2])
     ve = base / "vault-en"
     en_names = nj["en"]
     (ve / en_names["sys_dir"] / en_names["ai_dir"]).mkdir(parents=True)
@@ -3232,7 +3265,7 @@ def main():
         check("config template: Basic level, history not read until the user says yes, modes", cfg.get("level") == "basic" and cfg.get("read_history") is False and cfg["modes"] == {
             "vault_guard": "ask", "read_whole": "deny", "requests_reinject": "warn",
             "stop_evidence": "log", "report_notice": "warn", "todo_dates": "warn", "vault_snapshot": "warn", "usage_warn": "off", "inbox_notice": "off",
-            "level_notice": "warn", "learn_notice": "warn", "ask_guard": "deny", "path_escape": "log", "reply_lang": "log",
+            "level_notice": "warn", "learn_notice": "warn", "ask_guard": "deny", "path_escape": "log", "clock_time": "log", "reply_lang": "log",
             "windows_left": "log"}, cfg)
         # every hook and every mode key is in the safety pages (four wired hooks were in neither until 12-03)
         hook_names = sorted(p.stem for p in (KIT / "hooks").glob("*.py") if not p.stem.startswith("_"))

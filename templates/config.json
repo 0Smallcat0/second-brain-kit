@@ -29,6 +29,7 @@
     "learn_notice": "warn",
     "ask_guard": "deny",
     "path_escape": "log",
+    "clock_time": "log",
     "reply_lang": "log",
     "windows_left": "log"
   },
