@@ -39,7 +39,7 @@ _P = [
     ("an elevated start (the RunAs verb)", r"\bverb['\"]?\s*[,=:]?\s*['\"]?run" + r"as"),
     ("ShellExecute with the RunAs verb", r"shellexecute\w*\s*\([^\n]{0,300}?['\"]run" + r"as['\"]"),
     ("run" + "as.exe (asks for a password)", r"(^|[\s;&|(\"'])run" + r"as(\.exe)?['\"]?\s+/"),
-    ("sudo / gsudo", r"(^|[;&|(]|\bthen\b|\bdo\b)\s*g?su" + r"do(\.exe)?\s+[\w\"'-]"),
+    ("sudo / gsudo", r"(^|[;&|(]|\bthen\b|\bdo\b)\s*g?su" + r"do(\.exe)?\s+(?!-n\b|--non-interactive\b)[\w\"'-]"),
     # at a command's start or after a folder, not the word in prose (12-04: `grep '"an elevate tool"'` was refused)
     ("an elevate tool", r"(^|[;&|(]|\bthen\b|\bdo\b|start-process|\bsaps\b|\bstart\b|[\\/])\s*['\"]?(elev" +
      r"ate(\.exe)?|nircmdc?(\.exe)?['\"]?\s+elev" + r"ate)['\"]?\s+\S"),
@@ -70,8 +70,14 @@ SCRIPT = re.compile(r"\"([^\"\n]+?\.(ps1|psm1|bat|cmd|py|vbs))\"|'([^'\n]+?\.(ps
 # - a test copy made by deleting the elevating verb with -replace or .replace(): not a start;
 # - a script path that is only named (Select-String -Path x.cmd, a todo row, a heredoc line): the script is read only
 #   where it is run (-File, &, an interpreter before it, a command's first word); run with -DryRun/-WhatIf it is not.
+# And of 99396 calls over 40 days: a command run on another machine over ssh (no screen here; with no terminal its
+# sudo cannot ask) and `sudo -n` (never asks) are left out; so is the body of a quoted heredoc that cat or tee
+# writes to a file that is not a script (12-02: notes in a .md naming an install command).
 TEXT_TOOL = re.compile(r"^\s*(\S*python[\d.]*(\.exe)?|py)\s+(-\S+\s+(\w+\s+)?)*['\"]?[^\s'\"]*\b(ledger|session|learn|send|"
                        r"handover|edit_ledger)\.py\b|^\s*git\s+(-C\s+\S+\s+)?commit\b", re.I)
+REMOTE = re.compile(r"^\s*(\S*[\\/])?ssh(\.exe)?\s", re.I)
+WRITES_FILE = re.compile(r"^\s*(cat\b[^|]*>|tee\b)", re.I)
+SCRIPT_EXT = re.compile(r"\.(ps1|psm1|bat|cmd|py|vbs|sh)\b", re.I)
 REPLACED = re.compile(r"(-replace|\.replace\()\s*b?['\"][^'\"\n]{0,4}$", re.I)
 _INTERP = r"(?<![\w.-])(python[\d.]*|py|powershell|pwsh|bash|sh|cscript|wscript|cmd)(\.exe)?\b[^|;&\n]*$"
 RUN_AT = re.compile(r"(-file(path)?|\bstart-process|\bsaps|\bcall|\bstart|\binvoke-item|\bii|&|(^|\s)\.)\s*['\"]?$|"
@@ -222,25 +228,45 @@ def _segments(cmd):
     return out
 
 
+def _blank(cmd, s, e):
+    return cmd[:s] + re.sub(r"[^\n]", " ", cmd[s:e]) + cmd[e:]
+
+
 def _unprose(cmd):
-    """The command with the simple commands that only record text (ledger.py, session.py, git commit) blanked."""
-    for s, e in _segments(cmd):
-        t = cmd[s:e]
-        if TEXT_TOOL.match(t) and "<<" not in t and "@'" not in t and '@"' not in t:
-            cmd = cmd[:s] + re.sub(r"[^\n]", " ", t) + cmd[e:]
+    """The command with what cannot raise a prompt here blanked: the simple commands that only record text
+    (ledger.py, session.py, git commit), commands run over ssh on another machine, and the body of a quoted heredoc
+    that cat or tee writes to a file that is not a script."""
+    orig, segs = cmd, _segments(cmd)
+    for s, e in segs:
+        t = orig[s:e]
+        if REMOTE.match(t) or (TEXT_TOOL.match(t) and "<<" not in t and "@'" not in t and '@"' not in t):
+            cmd = _blank(cmd, s, e)
+    for m, (bs, be) in _heredocs(orig):
+        if not any(q in m.group(0) for q in "'\""):
+            continue  # unquoted: $(...) in the body still runs
+        ls = orig.rfind("\n", 0, m.start()) + 1
+        le = orig.find("\n", m.end())
+        seg = next((orig[s:e] for s, e in segs if s <= m.start() < e), "")
+        if WRITES_FILE.match(seg) and "|" not in orig[m.end():le] and not SCRIPT_EXT.search(orig[ls:le]):
+            cmd = _blank(cmd, bs, be)
     return cmd
 
 
-def _bodies(cmd):
-    """(start, end) of heredoc bodies: lines a program reads, not commands."""
+def _heredocs(cmd):
+    """(marker match, (start, end) of its body) for each heredoc."""
     out = []
     for m in HEREDOC.finditer(cmd):
         b = cmd.find("\n", m.end())
         if b < 0:
             continue
         t = re.search(r"^\s*%s\s*$" % re.escape(m.group(1)), cmd[b + 1:], re.M)
-        out.append((b + 1, b + 1 + t.start() if t else len(cmd)))
+        out.append((m, (b + 1, b + 1 + t.start() if t else len(cmd))))
     return out
+
+
+def _bodies(cmd):
+    """(start, end) of heredoc bodies: lines a program reads, not commands."""
+    return [r for _, r in _heredocs(cmd)]
 
 
 def _scripts(cmd, cwd):

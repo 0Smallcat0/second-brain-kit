@@ -1135,7 +1135,7 @@ EOF''']
     check("path_escape: log mode lets the call run and writes one line", quiet and n1 == n0 + 1, [quiet, n0, n1])
     # asleep_uac (12-04: a user going to bed asked that nothing waiting for a person be raised overnight). The
     # elevating words are split so that this file, read by the guard when it is run, does not match itself.
-    ra, vb = "Run" + "As", "-Ver" + "b"
+    ra, vb, su = "Run" + "As", "-Ver" + "b", "su" + "do"
     sl = base / "asleep.json"
 
     def zz(cmd, tool="PowerShell", m="deny", cwd=None):
@@ -1152,16 +1152,20 @@ EOF''']
     (base / "bin").mkdir(exist_ok=True)
     shutil.copy2(H / "asleep.py", base / "bin" / "asleep.py")  # the copy the entry runs (SETUP copies it to bin/)
     on = [zz(elev), zz("win" + "get install Git.Git", "Bash"), zz("powershell -File fix.ps1", cwd=base),
-          zz("msi" + "exec /i a.msi /passive"), zz("nir" + "cmd elevate cmd /c x.bat", "Bash")]
+          zz("msi" + "exec /i a.msi /passive"), zz("nir" + "cmd elevate cmd /c x.bat", "Bash"),
+          zz("cat <<'EOF' | bash\n%s apt install -y jq\nEOF" % su, "Bash")]
     off_on = [zz("Get-ChildItem C:/x"), zz('python bin/ledger.py add "next time ask before %s %s"' % (vb, ra)),
               zz("Select-String -Path fix.ps1 -Pattern x", cwd=base), zz("powershell -File fix.ps1 -DryRun", cwd=base),
               zz(elev, m="log"), zz("python bin/asleep.py off", "Bash", cwd=base),
-              zz('echo "we should elevate this later"', "Bash")]
+              zz('echo "we should elevate this later"', "Bash"), zz("%s -n true" % su, "Bash"),
+              zz("ssh host '%s systemctl restart x'" % su, "Bash"),
+              zz("cat > notes.md <<'EOF'\n- try `%s install X` later\nEOF" % ("win" + "get"), "Bash")]
     sl.unlink()
     off = [zz(elev), zz("powershell -File fix.ps1", cwd=base)]
-    check("asleep_uac: while the user sleeps an elevated start, winget, msiexec, an elevate tool and a script file that "
-          "elevates are refused; a plain command, prose given to ledger.py or echo, a script only searched or run "
-          "-DryRun, the bin/ copy of asleep.py itself, and log mode are let through; awake, nothing is refused",
+    check("asleep_uac: while the user sleeps an elevated start, winget, msiexec, an elevate tool, a script file that "
+          "elevates and a heredoc piped to bash are refused; a plain command, prose given to ledger.py or echo, a "
+          "script only searched or run -DryRun, the bin/ copy of asleep.py itself, sudo -n, a command run over ssh, "
+          "notes written to a .md by a quoted heredoc, and log mode are let through; awake, nothing is refused",
           all(on) and not any(off_on) and not any(off), [on, off_on, off])
     ups = lambda p: {"hook_event_name": "UserPromptSubmit", "session_id": "selftest", "prompt": p,
                      "cwd": str(base), "transcript_path": ""}
