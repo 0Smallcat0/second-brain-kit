@@ -1395,8 +1395,15 @@ def main():
         check("report_notice: running send.py entry is a message to the entry", rc == 0 and "ledger.py done" in out, out)
         rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "Bash", {"command": "python -X utf8 ../../bin/session.py push entry \"L0995 done\""}, 60)], done)
         check("report_notice: running session.py push entry is a message to the entry", rc == 0 and "ledger.py done" in out, out)
+        # seen 12-03: the start prompt's own form, a quoted path, was not counted and three turns were stopped
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "Bash", {"command": "python -X utf8 \"C:/x/.sbk/bin/session.py\" push entry \"L0995 done\""}, 60)], done)
+        check("report_notice: session.py push entry with a quoted path is a message to the entry", rc == 0 and "ledger.py done" in out, out)
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "Bash", {"command": "python 'D:/k/bin/send.py' entry \"L0995 done\""}, 60)], done)
+        check("report_notice: send.py entry with a quoted path is a message to the entry", rc == 0 and "ledger.py done" in out, out)
         rc, out, _ = rn([u0], {"command": "py ../../bin/ledger.py done L0995 --evidence \"read back\""})
         check("report_notice: 'py ledger.py done' (the Windows launcher) is a closing step", rc == 0 and "ledger.py done" in out, out)
+        rc, out, _ = rn([u0], {"command": "python -X utf8 \"C:/x/.sbk/bin/ledger.py\" done L0995 --evidence \"read back\""})
+        check("report_notice: a quoted ledger.py path done is a closing step", rc == 0 and "ledger.py done L0995" in out, out)
         # seen 12-01 (contest): heredoc bodies that only held the words of a post were counted as a post
         rc, out, _ = rn([u0], {"command": "python -X utf8 - <<'EOF'\np='task.md'\ns=open(p).read()\n"
                                           "s=s.replace('x', '- next: python.exe -X utf8 post.py --channel general')\nEOF"})
@@ -1450,6 +1457,18 @@ def main():
         check("report_notice: Stop in block mode stops that turn once", rc == 0 and '"decision": "block"' in out, out)
         rc, out, _ = run([RN], dict(stop, stop_hook_active=True), envr)
         check("report_notice: ... and the second Stop passes", rc == 0 and out.strip() == "", out)
+        # seen 12-02 (grad-tw 21:54 / 22:00): the session answered 'not his to see', a task notification ended the turn
+        # again, and the same uploads stopped it a second time
+        asked = at(80, {"type": "user", "isMeta": True, "message": {"role": "user", "content":
+                        "Stop hook feedback:\nThis turn changed what the user can see and the entry has not heard it: "
+                        "out: python post.py. Send \"entry\" one line now"}})
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result(), asked, at(70, user("<task-notification>done</task-notification>"))])
+        rc, out, _ = run([RN], stop, envr)
+        check("report_notice: steps already put to the session by this hook's Stop do not stop a later Stop again",
+              rc == 0 and out.strip() == "", out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result(), asked, tl("a3", "Bash", post, 40), result()])
+        rc, out, _ = run([RN], stop, envr)
+        check("report_notice: ... but a new post after that request still stops the turn", rc == 0 and '"decision": "block"' in out, out)
         jl(rt, [u0, tl("a1", "Bash", post, 100), result(), tl("a2", "SendMessage", {"to": "entry", "message": "posted"}, 50)])
         rc, out, _ = run([RN], stop, envr)
         check("report_notice: Stop passes when the entry heard after the step", rc == 0 and out.strip() == "", out)

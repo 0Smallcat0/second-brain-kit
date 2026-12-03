@@ -18,7 +18,8 @@ note per stretch of such steps: the next after a message to the entry, a new use
 A message to the entry: SendMessage to its name (with or without the list's " [ref]"), send.py or session.py push.
 Stop: such a step came after the last message to the entry in this turn -> mode block stops the turn once and asks for it
 when the step is a to-do write, an outside post or a browser send (a closed item has had its note; the maintenance
-session is never stopped, see blocking()); mode warn only writes the turn to the log.
+session is never stopped, see blocking()); mode warn only writes the turn to the log. Once: the steps before that
+request are not asked about again, whatever the answer.
 Only in a topic session (its folder is <SBK_HOME>/managers/<name>, not the entry's). Modes (config.json
 modes.report_notice): off; log (only logs/report_notice.log); warn (default: the note, Stop logs); block (warn + Stop).
 A shell step is a to-do write when the file changed while it ran (its start from the transcript): a script that never
@@ -55,7 +56,8 @@ from _common import (SHELL_TOOLS, add_context, assistant_blocks, emit, home, hum
                      mode, read_input)
 
 TODO_FILES = ("owner-todo.md", "todo-for-me.md")
-CLOSE = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))(?:python[\w.]*|py)\s+(?:[^\s;&|]+\s+){0,3}?[^\s;&|]*\bledger\.py\s+done\s+L\d+")
+# a script path may be quoted ("C:/x/bin/ledger.py" done ...), as the kit's own start prompt writes session.py push
+CLOSE = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))(?:python[\w.]*|py)\s+(?:[^\s;&|]+\s+){0,3}?[^\s;&|]*\bledger\.py[\"']?\s+done\s+L\d+")
 RUNNER = r"(?:python[\w.]*|py|node|sh|bash|pwsh|powershell(?:\.exe)?|-File)"
 OUT = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))" + RUNNER + r"\s+(?:[^\s;&|]+\s+){0,4}?[^\s;&|]*?\b(?:post|upload|submit|publish)[\w-]*\.(?:py|ps1|sh|js|mjs)\b"
                  r"|\bgh\s+(?:pr\s+(?:create|merge|comment|review)|issue\s+(?:create|comment)|release\s+create)\b"
@@ -286,8 +288,9 @@ def classify(name, inp, urls, changed=None):
         if changed or (changed is None and names_todo_write(cmd)):
             return "todo: the user's to-do list was changed"
         cmd = run_part(cmd)  # the to-do check above keeps the whole text: a heredoc script may write the list
-        if CLOSE.search(cmd):
-            return "closed: " + cmd[cmd.find("ledger.py"):][:80].split("--evidence")[0].strip()
+        m = CLOSE.search(cmd)
+        if m:
+            return "closed: " + re.sub(r"[\"']", "", m.group(0)[m.group(0).lower().find("ledger.py"):])
         m = OUT.search(cmd)
         if m:
             return "out: " + m.group(0)[:80]
@@ -331,10 +334,24 @@ def learn_urls(rec, urls):
                                 urls[tid] = url
 
 
-# send.py or session.py push run (not only named, as in grep "send.py entry" or echo): the same runner rule as OUT
-SEND_PY = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))" + RUNNER + r"\s+(?:[^\s;&|]+\s+){0,4}?[^\s;&|]*?\b(?:send\.py|session\.py\s+push)\s+[\"']?(?:%s)(?![\w-])"
+# send.py or session.py push run (not only named, as in grep "send.py entry" or echo): the same runner rule as OUT;
+# the path may be quoted (12-03: `python -X utf8 "C:/.../session.py" push entry` was not counted, three turns stopped)
+SEND_PY = re.compile(r"(?i)(?:^|(?<=[\s;&|(\"'/\\]))" + RUNNER + r"\s+(?:[^\s;&|]+\s+){0,4}?[^\s;&|]*?\b(?:send\.py[\"']?|session\.py[\"']?\s+push)\s+[\"']?(?:%s)(?![\w-])"
                      % "|".join(re.escape(n) for n in sorted(ENTRY)))
 REF = re.compile(r"\s*\[[^\]]*\]\s*$")  # the " [ref]" the session list adds when two rows share a name
+ASKED = "This turn changed what the user can see and the entry has not heard it"
+
+
+def asked(rec):
+    """This hook's own Stop request as the transcript keeps it (a user record with the hook's text): the steps before
+    it were put to the session once; its answer (a line to the entry, or 'not his to see') stands. Seen 12-02..03:
+    a task notification after that answer ended the turn again and the same steps stopped it a second time."""
+    if rec.get("type") != "user":
+        return False
+    c = (rec.get("message") or {}).get("content")
+    text = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict)) \
+        if isinstance(c, list) else ""
+    return ASKED in text
 
 
 def to_entry(name, inp):
@@ -390,11 +407,15 @@ def tail(path, size=3000000):
 
 def steps(records, urls=None, skip_id=None, todo=None):
     """Walk transcript records: yields ("turn", ts, text) at each user message, ("step", ts, what) for a step the
-    user can see, ("told", ts, "") for a message to the entry. SKIP_ID: the tool call being judged right now.
-    TODO: the shell calls the step-time check logged as to-do writes (todo_ids); None = judge the command text."""
+    user can see, ("told", ts, "") for a message to the entry or this hook's Stop request (asked). SKIP_ID: the tool
+    call being judged right now. TODO: the shell calls the step-time check logged as to-do writes (todo_ids); None =
+    judge the command text."""
     urls = {} if urls is None else urls
     for rec in records:
         ts = str(rec.get("timestamp") or "")
+        if asked(rec):
+            yield "told", ts, ""
+            continue
         if human_text(rec) is not None:
             yield "turn", ts, human_text(rec)
             continue
@@ -769,8 +790,7 @@ def main():
         hard = blocking(left, topic_of(cwd))
         log("report_notice", "%s: stop: %s: %s" % (m if hard else "warn", path, " | ".join(left)[:300]))
         if m == "block" and hard:
-            emit({"decision": "block", "reason": "This turn changed what the user can see and the entry has not heard "
-                  "it: " + "; ".join(hard[:5]) + ". Send \"%s\" one line now (what changed, the evidence), then "
+            emit({"decision": "block", "reason": ASKED + ": " + "; ".join(hard[:5]) + ". Send \"%s\" one line now (what changed, the evidence), then "
                   "finish. If none of it is his to see, say so in one line and finish." % SHOWN})
 
 
