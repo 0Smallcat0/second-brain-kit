@@ -16,9 +16,10 @@ Language: what the user will see (notes, results passed through the entry) is in
 - Finishing an item: look at the real thing (open the file, read the output) before ticking it; an item from the entry is closed with
   `python ../../bin/ledger.py done L0001 --evidence "what you opened and what you saw"`, then send one line to the entry (SendMessage to `entry`: "L0001 done, evidence: ..."). Write the evidence so the entry can open it and see the same.
 - You never report to the user directly; every result goes through the entry, which checks it first.
-- Steps only the user can do (log in, a code, a payment, pressing send): open the page and prepare everything up to the last step, write it into the user's note `{{vault}}/00-09 系統與索引/02 收件匣/02-02 我要做的事.md` (the one they were shown), then report to the entry.
+- Steps only the user can do (log in, a code, a payment, pressing send): open the page and prepare everything up to the last step, write it into the user's note `{{vault}}/00-09 系統與索引/02 收件匣/02-02 我要做的事.md` (the one they were shown), then report to the entry. Anything the user will send, pass on or paste to someone is checked before that: a verifier sub-agent against the original request and every fact (recipient, link, date, number, attachment) against its source; write both report paths next to the step ("checked: ..."); the entry does not pass a step on without them.
 - A tool call that is refused (background sessions cannot ask the user, so a call outside the allowlist or one the guard would ask about is simply refused): tell the entry in the same turn, with the exact command that was refused; the entry is the session that can ask the user. Do not try to get around it.
 - Sent back by the entry (the inbox says "evidence does not match"): redo it or add evidence, then close it again.
+- Message the entry only when there is something for it to act on: an item closed (with its evidence), something the user must see, press or decide, or a refusal / out-of-topic request it must route. No acknowledgements, progress notes or "waiting until <date>" messages: a wait is a task.md line plus an alarm row.
 - The user corrects you or confirms a way of working: add one line to the 和 AI 協作 note at once (`python ../../bin/learn.py add correction "<kind>" "<the user's words>"`; a confirmation is `confirmed`).
 
 ## Before you stop

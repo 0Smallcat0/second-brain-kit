@@ -10,6 +10,17 @@ from pathlib import Path
 
 MODES = {"off", "log", "warn", "ask", "deny", "block"}
 
+# The last check of every hand-over (handover.py's request and both notices of requests_reinject.py): a rewrite
+# of Now once kept an open item only as a date-line mention and it was not done for 11 hours (12-01).
+HANDOVER_KEEP = ("Before you stop, go through every open item of the old Now and Requests by its number and "
+                 "name: each must still have its own open line in the new Now or Requests, or a line under "
+                 "\"Closed\" with its result; an item left only as a date, an alarm or a file name counts as gone. "
+                 # the fresh conversation reads all of task.md first; one grew to 120k characters (Now 40k, one
+                 # line 6k) and fresh sessions reached the hand-over threshold within 15 minutes
+                 "Size: the fresh conversation reads the whole file first, so keep Now under 6,000 characters "
+                 "and each Requests item under 1,500: keep its open steps, decisions and the user's verbatim "
+                 "words; move its history, evidence and past attempts to task-archive.md.")
+
 # The shell tools: on Windows Claude Code routes shell commands through PowerShell when that tool is
 # enabled, so a hook that matches only "Bash" never sees them (code.claude.com hooks page, PowerShell).
 SHELL_TOOLS = ("Bash", "PowerShell")
@@ -45,11 +56,26 @@ def home():
 
 
 def read_input():
+    _heartbeat()
     try:
         raw = sys.stdin.buffer.read().decode("utf-8-sig", "replace")
         return json.loads(raw) if raw.strip() else {}
     except Exception:
         return {}
+
+
+def _heartbeat():
+    """The stamp status.py reads, also when a settings file starts the hook with python directly instead of
+    run.sh (run.sh's Python probe costs about 0.5 s per hook on Windows, measured 2026-12-02)."""
+    try:
+        st = home() / "state"
+        if st.is_dir():
+            tmp = st / ("hb.%d" % os.getpid())
+            tmp.write_text(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                       "hook": Path(sys.argv[0]).name}), encoding="utf-8")
+            os.replace(tmp, st / "hooks-heartbeat.json")
+    except Exception:
+        pass
 
 
 def config():
@@ -124,10 +150,16 @@ def add_context(event, text):
 
 
 def find_vault(start=None):
-    """The vault is the folder holding a file named .sbk-vault."""
+    """The vault: the folder named by SBK_VAULT or config.json "vault" when it exists (the user named it,
+    so an existing notes folder needs no marker file added to it), else the nearest folder at or above
+    `start` holding a file named .sbk-vault."""
     env = os.environ.get("SBK_VAULT") or config().get("vault")
-    if env and (Path(env) / ".sbk-vault").exists():
-        return Path(env)
+    if env:
+        try:
+            if Path(env).is_dir():
+                return Path(env)
+        except Exception:
+            pass
     try:
         p = Path(start or os.getcwd()).resolve()
     except Exception:

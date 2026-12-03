@@ -20,11 +20,18 @@
     "read_whole": "deny",
     "requests_reinject": "warn",
     "stop_evidence": "log",
+    "report_notice": "warn",
+    "todo_dates": "warn",
     "vault_snapshot": "warn",
     "usage_warn": "off",
     "inbox_notice": "off",
     "level_notice": "warn",
-    "learn_notice": "warn"
+    "learn_notice": "warn",
+    "ask_guard": "deny",
+    "path_escape": "log",
+    "clock_time": "log",
+    "reply_lang": "log",
+    "windows_left": "log"
   },
   "names": {
       "sys_dir": "00-09 系統與索引",

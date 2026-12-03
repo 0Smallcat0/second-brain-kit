@@ -10,6 +10,8 @@
     ledger.py done L0003 --evidence "..."      close it; evidence = what you looked at (6+ chars)
     ledger.py verify L0003 --evidence "..."    Full: the entry opened that evidence itself and it holds
     ledger.py drop L0003 --evidence "reason"   close it without doing it (the user decided)
+    ledger.py reopen L0003 [SESSION] --evidence "why"
+                                               a closed item that is not finished: open (or dispatched) again
 
 File: <SBK_HOME>/ledger.md   (override with SBK_LEDGER). One line per item:
     - L0003 | dispatched:study | 2000-01-31T09:00:00 | text | ev: evidence
@@ -20,6 +22,10 @@ for two seconds. A line the pattern does not recognise is kept (written after th
 The text of an item is the processed request (goal; done when; the user's words verbatim), so a
 line can be checked against what was really asked. In Full, a topic closes with done and the entry
 marks it verified after opening the evidence; only then does the user hear the result.
+Run from a topic's folder (<SBK_HOME>/managers/NAME), done and drop refuse an item dispatched to another
+topic: a topic handed one part of it (send.py OTHER "..." --ledger L0003) closed the whole item with the
+evidence of its part (11-29). The entry and the owning topic close it; only the entry verifies; reopen
+undoes a wrong close (a topic may only reopen an item into itself).
 """
 import os
 import re
@@ -30,6 +36,24 @@ from pathlib import Path
 LINE = re.compile(r"^- (L\d{4}) \| ([^|]+?) \| ([^|]+?) \| (.*?) \| ev: (.*)$")
 CLOSED = ("done", "dropped", "verified")
 LAZY = {"done", "ok", "okay", "fine", "yes", "完成", "做完", "好了", "沒問題", "n/a", "none", "-"}
+# An item about a message from a person (a mail, a LINE/Fiverr message) was closed when the asked
+# action was done while the person still waited for an answer (a professor's mail: the portal step was
+# done, no reply drafted). Such an item gets REPLY_NOTE when it is made, and closing it as done needs
+# the evidence to say where the reply is or why none is owed.
+# LINE (the app) is matched in capitals only: the word "line" ("one line to the entry") gave 52 of 129 notes (12-01)
+MESSAGE = re.compile(r"(?i)\b(e-?mail|gmail|mail|(?-i:LINE)|Fiverr|buyer)\b|來信|寄來|信箱")
+REPLIED = re.compile(r"(?i)repl(y|ied)|draft|回信|回覆|草稿|不用回|不需回")
+REPLY_NOTE = ("reply: if the sender waits for an answer, a reply draft in that thread (read back) and the "
+              "user's to-do row are part of done; if none is owed, the closing evidence says why")
+
+
+def with_reply_note(text):
+    """Add REPLY_NOTE to the text of an item about a message from a person, unless the text already covers the reply."""
+    if MESSAGE.search(text) and not REPLIED.search(text):
+        return text + "; " + REPLY_NOTE
+    return text
+
+
 HEADER = ("# Ledger\n\nOne line per request. Statuses: open, dispatched:<session>, done, verified, dropped.\n"
           "Close with `ledger.py done Lxxxx --evidence \"...\"`.\n\n")
 
@@ -224,6 +248,7 @@ def cmd_add(args):
     text, to, _ = compose(args)
     if not text:
         sys.exit("add: text is empty")
+    text = with_reply_note(text)
     with locked():
         head, items = load()
         nxt = max([int(i[0][1:]) for i in items] + [0]) + 1
@@ -267,6 +292,16 @@ def cmd_dispatch(args):
     print(it[0], "->", args[1])
 
 
+def caller():
+    """The topic whose folder this runs in (<SBK_HOME>/managers/NAME/...), or None (elsewhere, unknown)."""
+    try:
+        base = Path(os.environ.get("SBK_HOME") or path().parent).resolve()
+        parts = Path.cwd().resolve().relative_to(base / "managers").parts
+        return parts[0] if parts else None
+    except Exception:
+        return None
+
+
 def cmd_close(status, args):
     if "--evidence" not in args:
         sys.exit("close needs --evidence \"what you looked at\"")
@@ -280,9 +315,43 @@ def cmd_close(status, args):
     with locked():
         head, items = load()
         it = find(items, ids[0])
+        who, owner = caller(), it[1][len("dispatched:"):] if it[1].startswith("dispatched:") else None
+        if status == "verified" and who and who != "entry":
+            sys.exit("verify is the entry's step after it opened the evidence itself; %s closes with done" % who)
+        if status in ("done", "dropped") and owner and who and who not in (owner, "entry"):
+            sys.exit("%s belongs to %s (%s): you hold one part of it. Tick your inbox line, write your evidence in "
+                     "your task.md and tell %s or the entry (send.py %s \"%s part done: <evidence>\"); only %s or "
+                     "the entry closes it." % (it[0], owner, it[1], owner, owner, it[0], owner))
+        if (status != "dropped" and REPLY_NOTE in it[3] and MESSAGE.search(it[3].replace(REPLY_NOTE, ""))
+                and not REPLIED.search(ev)):  # a note the old pattern gave for the word "line" no longer blocks
+            sys.exit("%s is about a message from a person: say in the evidence where the reply draft is "
+                     "(read back) or why no reply is owed (e.g. 'no reply owed: bank notice')" % it[0])
         it[1], it[4] = status, ev
         save(head, items)
     print(it[0], status)
+
+
+def cmd_reopen(args):
+    if "--evidence" not in args:
+        sys.exit('usage: reopen Lxxxx [SESSION] --evidence "why it is not finished"')
+    k = args.index("--evidence")
+    why, ids = clean(" ".join(args[k + 1:])), args[:k]
+    if len(ids) not in (1, 2) or len(why) < 6:
+        sys.exit('usage: reopen Lxxxx [SESSION] --evidence "why it is not finished" (6+ chars)')
+    with locked():
+        head, items = load()
+        it = find(items, ids[0])
+        if it[1] not in CLOSED:
+            sys.exit("%s is not closed (%s)" % (it[0], it[1]))
+        who = caller()
+        if who and who != "entry" and (len(ids) != 2 or ids[1] != who):
+            sys.exit("only the entry reopens an item for another topic; %s may only take it back itself "
+                     "(reopen %s %s --evidence ...) or ask the entry" % (who, it[0], who))
+        was = "%s: %s" % (it[1], it[4]) if it[4] else it[1]
+        it[1] = ("dispatched:" + ids[1]) if len(ids) == 2 else "open"
+        it[4] = clean("reopened %s: %s / was %s" % (now(), why, was))
+        save(head, items)
+    print(it[0], "reopened ->", it[1])
 
 
 def cmd_list(args):
@@ -313,6 +382,8 @@ def main():
         cmd_edit(args)
     elif cmd == "dispatch":
         cmd_dispatch(args)
+    elif cmd == "reopen":
+        cmd_reopen(args)
     elif cmd in ("done", "drop", "verify"):
         cmd_close({"done": "done", "drop": "dropped", "verify": "verified"}[cmd], args)
     else:

@@ -6,11 +6,14 @@ word for word, so the original requests are never reduced to a paraphrase. The f
 saved to <SBK_HOME>/requests/<session>.md.
 
 UserPromptSubmit (hand-over): when the conversation carries more than config "handover_tokens"
-(default 150000) tokens, tell Claude once (and again every further 50000) to write the hand-over
+(default 150000) tokens, tell Claude once (again only after compaction) to write the hand-over
 into ONE fixed task.md (<SBK_HOME>/task.md for the Basic main conversation, <SBK_HOME>/entry/task.md
 for the entry), save the user's words to <SBK_HOME>/requests/<session>.md, and record both in
 <SBK_HOME>/state/handover.json. This is for conversations in a window (the Basic main conversation,
-an entry the user types into); background sessions are replaced by entry/handover.py without the user.
+an entry the user types into). A kit session running in the background (the entry or a topic, live
+routing) is told to write the hand-over into its own task.md and to say nothing to the user; the hook
+flags it in <SBK_HOME>/state/handover_due.json and the alarm tick replaces it once that file is written
+and the session is idle (entry/handover.py due). The user is never asked to open a conversation there.
 
 SessionStart (startup, clear) in the notes folder or the entry folder: when a hand-over is waiting
 in handover.json, say so and name the two files, so the new conversation continues without the user
@@ -24,12 +27,11 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import (add_context, config, conversation_tokens, find_vault, home, human_text,  # noqa: E402
-                     iter_records, log, mode, read_input)
+from _common import (HANDOVER_KEEP, add_context, config, conversation_tokens, find_vault, home,  # noqa: E402
+                     human_text, iter_records, log, mode, read_input)
 
 CAP = 8000          # additionalContext is limited to about 10000 characters
 PER_MESSAGE = 1500
-STEP = 50000
 
 
 def collect(path):
@@ -57,17 +59,68 @@ HAND_STATE = "handover.json"
 HAND_DAYS = 7
 
 
+def job_age_min():
+    """Minutes since this background job started (createdAt in CLAUDE_JOB_DIR/state.json); None when unknown."""
+    jd = os.environ.get("CLAUDE_JOB_DIR")
+    if not jd:
+        return None
+    try:
+        created = json.loads((Path(jd) / "state.json").read_text(encoding="utf-8")).get("createdAt") or ""
+        import datetime
+        t = datetime.datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+    return (time.time() - t) / 60
+
+
+def in_background():
+    """True in a session Claude Code runs as a background job (it sets CLAUDE_JOB_DIR there);
+    SBK_BACKGROUND=1 or 0 overrides (tests)."""
+    forced = os.environ.get("SBK_BACKGROUND")
+    if forced in ("0", "1"):
+        return forced == "1"
+    return bool(os.environ.get("CLAUDE_JOB_DIR"))
+
+
 def scope_of(cwd):
-    """Which conversation this is: 'entry' (the entry folder), 'main' (inside the notes folder) or None."""
+    """Which conversation this is: 'entry' (the entry folder), 'topic:<name>' (a topic or the maintenance
+    folder under managers/), 'main' (inside the notes folder) or None. The folder the session started in
+    (CLAUDE_PROJECT_DIR) decides first: a topic session that has cd'ed into the notes folder is still that
+    topic (11-26: a topic's hand-over was filed as 'main' into <SBK_HOME>/task.md and never renewed)."""
+    start = os.environ.get("CLAUDE_PROJECT_DIR")
+    if start and Path(start).resolve() != Path(cwd).resolve():
+        s = scope_of_dir(start)
+        if s[0] and s[0] != "main":
+            return s
+    return scope_of_dir(cwd)
+
+
+def scope_of_dir(cwd):
+    """'main' only for a folder inside the notes folder: a vault named in config.json is found from any
+    folder, so without this check a one-off worker in <SBK_HOME>/workers was filed as 'main' and the
+    next worker was told to carry on from it (11-27)."""
     try:
         here = Path(cwd).resolve()
+    except Exception:
+        return None, None
+    try:
         entry = (home() / "entry").resolve()
         if here == entry or entry in here.parents:
             return "entry", entry / "task.md"
+        managers = (home() / "managers").resolve()
+        if managers in here.parents:
+            name = here.relative_to(managers).parts[0]
+            return "topic:" + name, managers / name / "task.md"
     except Exception:
         pass
-    if find_vault(cwd):
-        return "main", home() / "task.md"
+    v = find_vault(cwd)
+    if v:
+        try:
+            vr = Path(v).resolve()
+            if here == vr or vr in here.parents:
+                return "main", home() / "task.md"
+        except Exception:
+            pass
     return None, None
 
 
@@ -118,22 +171,56 @@ def handover_notice(data, sid):
     n = conversation_tokens(path)
     if n < limit:
         return
-    level = (n - limit) // STEP
+    age = job_age_min()
+    if in_background() and age is not None and age < float(config().get("handover_min_age_min", 60)):
+        # a fresh background session is not asked yet (entry/handover.py too_young: renewed 13-20 minutes after
+        # its start on 2026-11-28); compaction keeps it going until then
+        log("requests_reinject", "hand-over not asked: %d tokens, started %d min ago" % (n, age))
+        return
+    # once per session: the notice stays in the conversation until it is compacted (L1077 D3: a repeat every
+    # 50k tokens was 13 of the entry's 59 notices in 6 days); compaction forgets it (forget_notice)
     state = home() / "state" / "handover_notice.json"
     try:
         seen = json.loads(state.read_text(encoding="utf-8"))
     except Exception:
         seen = {}
-    if seen.get(sid, -1) >= level:
+    if sid in seen:
         return
-    seen[sid] = level
+    seen[sid] = 1
     try:
         state.parent.mkdir(parents=True, exist_ok=True)
         state.write_text(json.dumps(seen), encoding="utf-8")
     except Exception:
         pass
-    saved = save(sid, collect(path))
     scope, task = scope_of(data.get("cwd") or os.getcwd())
+    if not scope and in_background():
+        log("requests_reinject", "no hand-over for a background session outside the kit's folders (%d tokens)" % n)
+        return
+    saved = save(sid, collect(path))
+    if scope and scope != "main" and in_background() and config().get("routing") == "live":
+        name = "entry" if scope == "entry" else scope.split(":", 1)[1]
+        flag = home() / "state" / "handover_due.json"
+        try:
+            due = json.loads(flag.read_text(encoding="utf-8"))
+        except Exception:
+            due = {}
+        due[name] = {"ts": time.time(), "session": str(data.get("session_id") or "")}
+        try:
+            flag.write_text(json.dumps(due, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+        add_context("UserPromptSubmit",
+                    "This conversation now carries about %dk tokens (hand-over threshold %dk). After answering "
+                    "this message, hand over: update %s (create it if missing; top section \"Now\": "
+                    "decisions still in force with the user's words and dates, work half done, background "
+                    "jobs and their output paths, next steps and dates; finished items one line each under "
+                    "\"Closed\", the long text appended to task-archive.md next to it). %s The user's words are "
+                    "saved in %s. Say nothing about this to the user and do not ask them to open anything: once "
+                    "the file is written and you are idle, the kit replaces this conversation with a fresh one "
+                    "of the same name that reads it."
+                    % (n // 1000, limit // 1000, task, HANDOVER_KEEP, saved or "the requests folder"))
+        log("requests_reinject", "hand-over notice at %d tokens (%s, background: flagged for the tick)" % (n, name))
+        return
     if scope:
         hand = read_hand()
         hand[scope] = {"task": str(task), "words": saved, "date": time.strftime("%Y-%m-%d"),
@@ -146,14 +233,29 @@ def handover_notice(data, sid):
         where = "task.md in this folder"
         close = ("Then tell the user, in one line in their language, to start a new conversation in the "
                  "same folder and say \"continue\"; the new one reads task.md and that file.")
+    if in_background():
+        # nobody is at a window to start one: the user is not asked to do anything (L1077 D4)
+        close = ("Say nothing about this to the user and do not ask them to open anything: this conversation "
+                 "goes on after compaction, and the next one of this name reads the file by itself.")
     add_context("UserPromptSubmit",
                 "This conversation now carries about %dk tokens (hand-over threshold %dk). After answering "
-                "this message, hand over: update %s (top section \"Now\" within 40 lines: "
+                "this message, hand over: update %s (top section \"Now\": "
                 "decisions still in force with the user's words and dates, work half done, next steps; "
                 "finished items one line each under \"Closed\", the long text appended to task-archive.md "
-                "next to it). The user's words are saved in %s. %s"
-                % (n // 1000, limit // 1000, where, saved or "the requests folder", close))
+                "next to it). %s The user's words are saved in %s. %s"
+                % (n // 1000, limit // 1000, where, HANDOVER_KEEP, saved or "the requests folder", close))
     log("requests_reinject", "hand-over notice at %d tokens" % n)
+
+
+def forget_notice(sid):
+    """After compaction the hand-over notice is no longer in the conversation: let it come once more."""
+    state = home() / "state" / "handover_notice.json"
+    try:
+        seen = json.loads(state.read_text(encoding="utf-8"))
+        if seen.pop(sid, None) is not None:
+            state.write_text(json.dumps(seen), encoding="utf-8")
+    except Exception:
+        pass
 
 
 def main():
@@ -165,6 +267,7 @@ def main():
         return handover_notice(data, sid)
     if data.get("source") in ("startup", "resume", "clear", "fork"):
         return handover_pickup(data)
+    forget_notice(sid)
     path = data.get("transcript_path")
     if not path:
         return

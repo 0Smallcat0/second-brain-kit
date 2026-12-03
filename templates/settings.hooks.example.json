@@ -7,6 +7,12 @@
         "hooks": [
           {
             "type": "command",
+            "command": "sh \"__KIT__/run.sh\" inbox_notice.py",
+            "timeout": 10,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
             "command": "sh \"__KIT__/run.sh\" requests_reinject.py",
             "timeout": 10,
             "onFailure": "continue"
@@ -94,6 +100,12 @@
             "command": "sh \"__KIT__/run.sh\" vault_guard.py",
             "timeout": 10,
             "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" path_escape.py",
+            "timeout": 10,
+            "onFailure": "continue"
           }
         ]
       },
@@ -103,6 +115,23 @@
           {
             "type": "command",
             "command": "sh \"__KIT__/run.sh\" vault_guard.py",
+            "timeout": 10,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" path_escape.py",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" ask_guard.py",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -120,6 +149,17 @@
             "onFailure": "continue"
           }
         ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|Bash|PowerShell|mcp__claude-in-chrome__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" report_notice.py",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
       }
     ],
     "Stop": [
@@ -133,8 +173,26 @@
           },
           {
             "type": "command",
+            "command": "sh \"__KIT__/run.sh\" report_notice.py",
+            "timeout": 15,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
             "command": "sh \"__KIT__/run.sh\" vault_snapshot.py",
             "timeout": 45,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" windows_left.py",
+            "timeout": 15,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" reply_lang.py",
+            "timeout": 10,
             "onFailure": "continue"
           }
         ]

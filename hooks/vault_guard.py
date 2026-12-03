@@ -37,7 +37,6 @@ def default_protected():
     return ["AGENTS.md", "CLAUDE.md", "scripts/", ".sbk-vault", ".git/", "%s/%s/" % (n["sys_dir"], n["rules_dir"])]
 
 
-CLAUDE_FILES = {"settings.json", "settings.local.json", "CLAUDE.md"}
 
 
 def norm(p):
@@ -81,9 +80,6 @@ def check_file(tool, inp, cwd):
         path = path.resolve()
     except Exception:
         return
-    claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").resolve()
-    if path.name in CLAUDE_FILES and norm(path).startswith(norm(claude_home)):
-        return decide("This changes how every Claude session behaves: " + path.name)
     vault = find_vault(path.parent if path.parent.exists() else cwd)
     if not vault:
         return

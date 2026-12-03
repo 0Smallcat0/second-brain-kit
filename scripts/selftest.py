@@ -4,7 +4,9 @@ folder, and prints PASS / FAIL per case. Nothing outside the temp folder is touc
 
     python scripts/selftest.py [--keep]        exit code 1 if any case fails
 """
+import datetime
 import json
+import time
 import os
 import re
 import shutil
@@ -25,6 +27,8 @@ def check(name, ok, detail=""):
 
 def run(args, stdin=None, env=None, cwd=None):
     e = dict(os.environ)
+    e.pop("CLAUDE_JOB_DIR", None)   # the tests must not depend on being run from a background session
+    e.pop("SBK_HOME_CONFIG_DIR", None)  # nor on one started on another account (it names the real home: 14 false FAILs)
     e.update(env or {})
     r = subprocess.run([PY] + [str(a) for a in args], input=(json.dumps(stdin) if stdin is not None else ""),
                        capture_output=True, text=True, encoding="utf-8", errors="replace", env=e, cwd=cwd)
@@ -403,6 +407,13 @@ LEARN_NORMAL = [
     '上次說的那個網站叫什麼',
     '你可以幫我把這份文件轉成 PDF 嗎',
     '今天先到這裡，幫我記下進度',
+    '今天作業太多了，幫我排順序',
+    '這篇文章太長了，幫我摘要',
+    '這個函式為什麼沒有回傳值',
+    '說到底這門課要考什麼',
+    '好了嗎？',
+    '為什麼天空是藍的',
+    'Why is the sky blue?',
 ]
 LEARN_CORRECTIONS = [
     '不對，我要的是第三章不是第二章',
@@ -419,6 +430,16 @@ LEARN_CORRECTIONS = [
     "Don't add a summary at the end again",
     'No, I meant the second version',
     "That's wrong, the deadline is Friday",
+    '到底為什麼表格只放三列？',
+    '做完了沒？都沒有回報',
+    '為什麼你每次都漏掉附件',
+    '說明文字寫太多了',
+    '應該要放圖比較直接，而不是全用文字',
+    '這筆紀錄根本就沒有出現在清單裡',
+    '這個做法我忍很久了',
+    '明明就有範本了，為什麼還要重寫',
+    "Why didn't you check the file first?",
+    'How many times do I have to say it',
 ]
 LEARN_CONFIRMED = [
     '很好，就是這樣',
@@ -571,6 +592,36 @@ def learn_loop_tests(tmp, cfg):
     check("status: a learning section with lines recorded, preferences, corrections this week, same kind again",
           "== Learning" in out and "lines recorded: 6 (corrections 5, confirmations 1)" in out
           and "preferences written: 2" in out and "corrections this week:" in out and "same kind again" in out, out + err)
+    # 6. a hook's quote of older words is not written as new words; a long note moves its reviewed lines to the archive
+    (cc / "hooks").mkdir(exist_ok=True)
+    (cc / "hooks" / "quote_hook.py").write_text('R = "本人 10-27「範例原話」：…"\n', encoding="utf-8")
+    rc, out, err = run([LE, "add", "correction", "自加限制", "範例原話", "--now", "2026-12-20"],
+                       env=dict(envl, CLAUDE_CONFIG_DIR=str(cc)))
+    check("learn: words a hook prints as the user's of another day are written as that, not as new words",
+          rc == 0 and "「（hook 引的 10-27 原話，不是新話）範例原話」" in note.read_text(encoding="utf-8"), out + err)
+    rc, out, err = run([LE, "add", "correction", "自加限制", "範例原話", "--now", "2026-10-27"],
+                       env=dict(envl, CLAUDE_CONFIG_DIR=str(cc)))
+    check("learn: the same words on the day the hook dates them are the user's words", rc == 0 and out.startswith(
+        "- 2026-10-27 | 糾正 | 自加限制 | 「範例原話」"), out + err)
+    with note.open("a", encoding="utf-8") as f:
+        for i in range(420):
+            f.write("- 2026-12-%02d | 糾正 | kind-%d | 「%s」\n" % (14 + i % 6, i % 9, "長" * 80))
+    run([LE, "reviewed", "--now", "2026-12-20"], env=envl)
+    run([LE, "add", "correction", "kind-new", "not reviewed yet", "--now", "2026-12-20"], env=envl)  # rotates
+    arch = v / "90-99 封存" / "03-01 和 AI 協作-較早的紀錄.md"
+    t = note.read_text(encoding="utf-8")
+    a_t = arch.read_text(encoding="utf-8") if arch.exists() else ""
+    check("learn: over 36,000 characters the oldest reviewed lines move to the archive note (status archived, order kept, link left)",
+          len(t) <= 26000 and "status: archived" in a_t and 'summary: "[[03-01 和 AI 協作]]' in a_t and "[[03-01 和 AI 協作-較早的紀錄]]" in t
+          and a_t.find("沒驗證就說做完") < a_t.find("kind-0 |") and "kind-new" in t, "%d %d" % (len(t), len(a_t)))
+    mark = json.loads((h / "state" / "learn_review.json").read_text(encoding="utf-8"))
+    n_note = sum(1 for l in t.splitlines() if l.startswith("- 2026-") and ("| 糾正 |" in l or "| 做對 |" in l))
+    check("learn: the review mark moves back by the lines moved (the one unreviewed line is still after it)",
+          mark.get("entries") == n_note - 1, "%s %d" % (mark, n_note))
+    rc, out, err = run([LE, "stats", "--now", "2026-12-20"], env=envl)
+    st = json.loads(out) if rc == 0 else {}
+    check("learn: stats count the archive's lines too (nothing lost by the move)",
+          st.get("lines") == 6 + 2 + 420 + 1 and st.get("corrections") == 5 + 2 + 420 + 1, out + err)
 
 
 def v8_tests(tmp, cfg):
@@ -652,6 +703,9 @@ def v8_tests(tmp, cfg):
     rc, out, err = run([H / "learn_notice.py"], ev, env)
     check("v8 item 3: learn_notice prints the command with python_cmd from config.json, not a hard-coded python",
           "python3-sbk" in out and "learn.py" in out and " python " not in out.replace("python3-sbk", ""), out + err)
+    tt = (KIT / "templates" / "task.md").read_text(encoding="utf-8")
+    check("task template: no example '- [ ]' line (a new topic's status would count it as an open item; family 11-26)",
+          not any(l.strip().startswith("- [ ]") for l in tt.splitlines()))
     check("v8 item 3: the templates use no python the setup cannot rewrite (only `python <path>` commands) and config has python_cmd",
           "python_cmd" in (KIT / "templates" / "config.json").read_text(encoding="utf-8")
           and all(re.fullmatch(r"(~|\.\./|scripts/|\.\./\.\./|SBK_HOME/|KIT/).*", m)
@@ -764,6 +818,22 @@ def v8_tests(tmp, cfg):
     rc, out, err = run([E / "session.py", "deliver", "study", "new work"], env=envs)
     check("v8 item 10: delivering to a stopped topic resumes the SAME conversation (claude --resume <id> --bg), not a second empty one",
           "--resume 11111111-aaaa-bbbb-cccc-000000000001" in out and "--bg" in out and "-n study" not in out.split("--resume")[0], out + err)
+    msgf = base / "msg.txt"
+    msgf.write_text('﻿he said "send it"\nsecond line', encoding="utf-8")
+    rc, out, err = run([E / "session.py", "deliver", "study", "--file", msgf], env=envs)
+    inbox_s = (hs / "inbox" / "study.md").read_text(encoding="utf-8")
+    check("deliver --file: the text comes from a UTF-8 file (quotes and line breaks of a script's message survive)",
+          rc == 0 and 'he said "send it"' in inbox_s and "second line" in inbox_s and "﻿" not in inbox_s, out + err + inbox_s[-300:])
+    rc, out, err = run([E / "session.py", "deliver", "study", "--file", base / "nope.txt"], env=envs)
+    check("deliver --file: a file that cannot be read is an error, nothing is delivered", rc != 0 and "cannot read" in out + err, out + err)
+    bare = []
+    for pyf in sorted(E.glob("*.py")) + sorted(H.glob("*.py")):
+        src = pyf.read_text(encoding="utf-8")
+        for m in re.finditer(r"subprocess\.(?:run|Popen|check_output)\((?:[^()]|\([^()]*\))*\)", src):
+            if "text=True" in m.group(0) and "encoding=" not in m.group(0):
+                bare.append("%s: %s" % (pyf.name, m.group(0)[:70].replace("\n", " ")))
+    check("every command whose output is read as text names utf-8 (the system code page broke `session.py check` on "
+          "session names in the user's language and switched routing to inbox)", not bare, "; ".join(bare))
     jl(base / "ps.jsonl", [user("hi"), {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}],
                                                                            "usage": {"input_tokens": 10, "cache_read_input_tokens": 160000,
                                                                                      "cache_creation_input_tokens": 5, "output_tokens": 5}}}])
@@ -786,7 +856,7 @@ def v8_tests(tmp, cfg):
     sess = (E / "session.py").read_text(encoding="utf-8")
     rc, out, err = run([E / "session.py", "open", "study", "go"], env=dict(envs, SBK_AGENTS_JSON=str(base / "none.json")))
     check("v8 item 12: a topic session may search the web, load skills, use subagents and commit its notes (WebSearch, Agent, git commit)",
-          "WebSearch" in out and "Agent" in out and "git commit" in out and "--permission-mode dontAsk" in out, out + err)
+          "WebSearch" in out and "Agent" in out and "Bash(git:*)" in out and "--permission-mode dontAsk" in out, out + err)
     check("v8 item 12: the manager and maintenance templates say a refused tool call is reported to the entry the same turn",
           "refused" in (KIT / "templates" / "manager-CLAUDE.md").read_text(encoding="utf-8")
           and "refused" in mt, "")
@@ -832,10 +902,44 @@ def v8_tests(tmp, cfg):
           "You have lines 1-80 of" in out and "offset 81" in out and "PostToolUse" in out, out + err)
     rc, out, err = rp()
     check("v8 item 15: a Read that reaches the end adds nothing", out.strip() == "", out + err)
-    for cmd, expect in [("ls 20-29*/*.md | head -5", False), ("git log -- x.md | head -3", False), ("cat x.md | head -5", True)]:
+    for cmd, expect in [
+        ("ls 20-29*/*.md | head -5", False),
+        ("git log -- x.md | head -3", False),
+        ('python -c \'head=head.replace("a", "b")\' # x.md', False),
+        ("python - <<'X'\nhead = open('x.md').read()\nX", False),  # denied 11-26, 11-27, 12-01
+        ("cat x.md | head -5", True),
+        ("head -5 x.md", True),
+    ]:
         rc, out, _ = run([H / "read_whole.py"], {"tool_name": "Bash", "cwd": str(v), "tool_input": {"command": cmd}}, env)
         check("v8 item 15: shell rule is about the note itself: '%s' %s" % (cmd, "denied" if expect else "allowed"),
               ('"permissionDecision": "deny"' in out) == expect, out)
+    # the shell rule is about a note in the vault (an entry denied 42 reads of its own task.md, owner-todo.md, request
+    # files in 6 days because the vault was named elsewhere in the command); a search is a lookup; the entry may read
+    # part of an index or log note (config "append_only", the JDex index, the AI note), other sessions read it whole
+    (hm / "entry").mkdir(exist_ok=True)
+    put_cfg(append_only=["log.md"])
+    lg = v / "log.md"
+    lg.write_text("".join("entry %d\n" % i for i in range(1, 401)), encoding="utf-8")
+    om = base / "task.md"
+    om.write_text("x\n" * 50, encoding="utf-8")
+    for cwd, cmd, expect in [
+        (v, "tail -3 %s" % om.as_posix(), False),
+        (hm / "entry", "sed -n 1,8p task.md && ls %s" % v.as_posix(), False),
+        (v, "Select-String -Path log.md -Pattern x | Select-Object -Last 2", False),
+        (hm / "entry", 'tail -20 "%s"' % lg.as_posix(), False),
+        (hm, 'tail -20 "%s"' % lg.as_posix(), True),
+        (hm, 'cd "%s" && head -5 "%s"' % (nt.parent.as_posix(), nt.name), True),
+        (hm / "entry", 'head -5 "%s"' % nt.as_posix(), True),
+    ]:
+        rc, out, _ = run([H / "read_whole.py"], {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": cmd}}, env)
+        check("read_whole: only a note in the vault is refused: '%s' in %s %s" % (cmd[-60:], cwd.name, "denied" if expect else "allowed"),
+              ('"permissionDecision": "deny"' in out) == expect, out)
+    for cwd, expect in [(hm / "entry", False), (hm, True)]:
+        rc, out, err = run([H / "read_whole.py"], {"hook_event_name": "PostToolUse", "tool_name": "Read", "cwd": str(cwd),
+                                                   "tool_input": {"file_path": str(lg), "offset": 300, "limit": 40}}, env)
+        check("read_whole: a part of an append-only note is %s in %s" % ("nagged" if expect else "fine", cwd.name),
+              ("You have lines 300-339" in out) == expect, out + err)
+    put_cfg()
 
     # ---- item 16: the block names the vault by absolute path and shows Core stance before the yes ----
     cl = (KIT / "templates" / "CLAUDE.md").read_text(encoding="utf-8")
@@ -864,6 +968,8 @@ def v8_tests(tmp, cfg):
     rc, out, err = run([E / "session.py", "push", "study", "hi"], env=envs)
     check("v8 item 17: the courier run has all hooks off for that run (--settings disableAllHooks, documented)",
           "disableAllHooks" in out, out + err)
+    check("courier: the run loads only its three tools (no MCP servers, no skills): --strict-mcp-config, --tools",
+          "--strict-mcp-config" in out and "--disable-slash-commands" in out and "ToolSearch,SendMessage,ListAgents" in out, out + err)
     put_cfg()
 
     # ---- item 18: preferences merge, retire, trend, budget ----
@@ -920,6 +1026,146 @@ def v8_tests(tmp, cfg):
     lc = importlib.import_module("level_check")
     check("v8 item 20: the default-name copies in gen_jdex and level_check equal _common.NAMES_ZH",
           all(cm.NAMES_ZH[k] == vv for k, vv in gj.NAMES_ZH.items()) and all(cm.NAMES_ZH[k] == vv for k, vv in lc.NAMES_ZH.items()), "")
+    # ---- windows left open by this session (Stop hook windows_left.pick) ----
+    wl = importlib.import_module("windows_left")
+    fake = [{"hwnd": 1, "pid": 10, "title": "Untitled - Notepad", "cls": "Notepad", "exe": "notepad.exe", "sid": "S1"},
+            {"hwnd": 2, "pid": 11, "title": "Report.pdf", "cls": "AcroRd", "exe": "acrord32.exe", "sid": "S1"},
+            {"hwnd": 3, "pid": 12, "title": "Google - Chrome", "cls": "Chrome_WidgetWin_1", "exe": "chrome.exe", "sid": "S1"},
+            {"hwnd": 4, "pid": 13, "title": "build", "cls": "ConsoleWindowClass", "exe": "cmd.exe", "sid": "S1"},
+            {"hwnd": 5, "pid": 14, "title": "Notes", "cls": "Notepad", "exe": "notepad.exe", "sid": "S2"},
+            {"hwnd": 6, "pid": 15, "title": "Mine", "cls": "Notepad", "exe": "notepad.exe", "sid": ""},
+            {"hwnd": 7, "pid": 16, "title": "Antigravity", "cls": "Chrome_WidgetWin_1", "exe": "antigravity.exe", "sid": "S1"}]
+    c1, k1 = wl.pick(fake, "S1", keep=["report"])
+    c0, k0 = wl.pick(fake, "", keep=[])
+    check("windows_left: closes only this session's windows; browsers, kept titles, other sessions' and the user's own are left; consoles only listed",
+          [w["pid"] for w in c1] == [10] and [w["pid"] for w in k1] == [13] and c0 == [] and k0 == [],
+          ([w["pid"] for w in c1], [w["pid"] for w in k1]))
+    # ---- reply_lang: a reply to the user in English when the user's language is Chinese (A126 11-27) ----
+    rh = base / "home-lang"
+    (rh / "entry").mkdir(parents=True)
+    (rh / "managers" / "study").mkdir(parents=True)
+    (rh / "config.json").write_text(json.dumps({"language": "zh-TW", "modes": {"reply_lang": "block"}}), encoding="utf-8")
+    envr = {"SBK_HOME": str(rh), "SBK_VAULT": ""}
+    eng = "I can't tell you yet whether it's reasonable: I haven't compared the two versions yet, so I will do that now."
+    zh = "還不能說合不合理：兩個版本我還沒對過，現在去對，`C:/Users/x/report.pdf` 對完再回你。"
+
+    def said(text):
+        return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+    def peer_msg(body):
+        return {"type": "user", "isMeta": True, "origin": {"kind": "peer"}, "message": {"role": "user", "content": body}}
+    rt = base / "lang.jsonl"
+
+    def lang(recs, cwd):
+        jl(rt, recs)
+        rc, out, _ = run([H / "reply_lang.py"], {"transcript_path": str(rt), "cwd": str(cwd), "session_id": "s1"}, envr)
+        return out
+    o1 = lang([user("這個合理嗎?"), said(eng)], rh / "managers" / "study")
+    o2 = lang([user("這個合理嗎?"), said(zh)], rh / "managers" / "study")
+    o3 = lang([user("Scheduled start: your inbox has 1 unticked line(s)."), said(eng)], rh / "managers" / "study")
+    o4 = lang([user("這個合理嗎?"), said(zh), peer_msg("New work in your inbox (L0001): check the fee"), said(eng)], rh / "entry")
+    o5 = lang([peer_msg("Hand-over before this conversation is replaced by a fresh one (handover.py). x"), said(eng)], rh / "entry")
+    o6 = lang([user("這個合理嗎?"), said(zh), peer_msg("New work in your inbox (L0001): check the fee"), said(eng)], rh / "managers" / "study")
+    check("reply_lang: an English reply to the user's Chinese message is stopped once in the entry (a topic only logs it); a Chinese reply with a path, a reply to "
+          "the kit's English start prompt, a topic's reply to another session and the entry's hand-over pass; in the entry a reply "
+          "to another session's message counts (the user reads every entry reply)",
+          not o1.strip() and "這個合理嗎" not in o1 and '"block"' in lang([user("這個合理嗎?"), said(eng)], rh / "entry") and not o2.strip() and not o3.strip() and '"block"' in o4 and not o5.strip() and not o6.strip(),
+          [o1[:60], o2, o3, o4[:60], o5, o6])
+    # ask_guard (11-28: the entry's dialog at 03:03 held it until 14:17 while ~40 reports waited)
+    at = base / "ask.jsonl"
+
+    def stamp(rec, minutes_ago):
+        t = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes_ago)
+        return dict(rec, timestamp=t.isoformat().replace("+00:00", "Z"))
+
+    def ask(recs, bg="1"):
+        jl(at, recs)
+        rc, out, _ = run([H / "ask_guard.py"], {"tool_name": "AskUserQuestion", "transcript_path": str(at), "session_id": "s1"},
+                         dict(envr, SBK_BACKGROUND=bg))
+        return out
+    answer = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "q1",
+                                                                       "content": "The user answered: 同意"}]}}
+    a1 = ask([stamp(user("幫我看這個"), 60)])
+    a2 = ask([stamp(user("幫我看這個"), 2)])
+    a3 = ask([stamp(user("Scheduled start: your inbox has 1 unticked line(s)."), 1)])
+    a4 = ask([stamp(user("幫我看這個"), 300), stamp(answer, 3)])
+    a5 = ask([stamp(user("幫我看這個"), 60)], bg="0")
+    check("ask_guard: in a background conversation a question dialog is refused when the user last typed 60 min ago or only the kit wrote; "
+          "allowed 2 min after he typed, 3 min after he answered a dialog, and in a window conversation",
+          '"deny"' in a1 and "plain text" in a1 and not a2.strip() and '"deny"' in a3 and not a4.strip() and not a5.strip(),
+          [a1[:80], a2, a3[:80], a4, a5])
+    # path_escape (11-26..12-01: a Windows path in a heredoc or -c string came out with control characters 14 times)
+    def pe(cmd, m="deny"):
+        rc, out, _ = run([H / "path_escape.py"], {"tool_name": "Bash", "tool_input": {"command": cmd}},
+                         dict(envr, SBK_MODE_PATH_ESCAPE=m))
+        return '"deny"' in out
+    refused = [r'''python - <<'EOF'
+p = "C:\\Users\\x\\a.txt"
+EOF''', r'''python -X utf8 -c "open('D:\\notes\\a.md')"''', r'''cat > t.py <<'EOF'
+print("D:\\_x\\figures")
+EOF''', r'''cat <<'EOF' | python3 -
+s = 'C:\Users\x'
+EOF''', r'''python - <<'EOF'
+root = "D:\\"
+EOF''']
+    allowed = [r'''python - <<'EOF'
+p = r"C:\Users\x\a.txt"
+EOF''', r'''git commit -m "$(cat <<'EOF'
+fix "C:\Users\x" path
+EOF
+)"''', r'''python x.py "C:\Users\a" --out "D:\notes\b.md"''', r'''python - <<'EOF'
+print("menu e:\n  x")
+EOF''', r'''python - <<'EOF'
+p = "D:\\\\contests\\\\a.json"
+EOF''', r'''python - <<'EOF'
+# C:\Users\x is where it lives
+p = "C:/Users/x"
+EOF''', r'''cat >> notes.md <<'EOF'
+see "C:\Users\x"
+EOF''']
+    rr = [pe(c) for c in refused]
+    aa = [pe(c) for c in allowed]
+    check("path_escape: a Windows path in an ordinary string of a heredoc fed to python, a .py written by a heredoc or "
+          "python -c is refused; a raw string, an argument, a commit message, a comment, forward slashes, '\\n' after "
+          "'e:', four backslashes and a .md heredoc are left alone", all(rr) and not any(aa), [rr, aa])
+    pe_log = rh / "logs" / "path_escape.log"
+    n0 = len(pe_log.read_text(encoding="utf-8").splitlines()) if pe_log.exists() else 0
+    quiet = not pe(refused[0], "log")
+    n1 = len(pe_log.read_text(encoding="utf-8").splitlines()) if pe_log.exists() else 0
+    check("path_escape: log mode lets the call run and writes one line", quiet and n1 == n0 + 1, [quiet, n0, n1])
+    # clock_time (12-01..12-03: an approximate time written before its window began, e.g. "10:2x" at 10:14)
+    def ck(name, inp, m="deny"):
+        rc, out, _ = run([H / "path_escape.py"], {"tool_name": name, "tool_input": inp},
+                         dict(envr, SBK_MODE_CLOCK_TIME=m, SBK_MODE_PATH_ESCAPE="off"))
+        return '"deny"' in out
+    now = datetime.datetime.now()
+    def tens(t):
+        return t.strftime("%H:") + str(t.minute // 10) + "x"
+    soon, gone = tens(now + datetime.timedelta(minutes=20)), tens(now - datetime.timedelta(minutes=20))
+    kept = base / "clock-kept.md"
+    kept.write_text("took over %s\n" % soon, encoding="utf-8")
+    c_ref = [ck("Bash", {"command": 'echo "took over %s" >> log.md' % soon}),
+             ck("Write", {"file_path": str(base / "clock-new.md"), "content": "took over %s\n" % soon}),
+             ck("Edit", {"file_path": str(kept), "old_string": "a", "new_string": "done %s" % soon}),
+             ck("MultiEdit", {"file_path": str(kept), "edits": [{"old_string": "a", "new_string": "done %s" % soon}]})]
+    c_ok = [ck("Bash", {"command": 'echo "took over %s" >> log.md' % gone}),
+            ck("Bash", {"command": "sed -i 's/%s/12:00/' log.md" % soon}),
+            ck("Bash", {"command": "grep -n '%s' log.md" % soon}),
+            ck("Edit", {"file_path": str(kept), "old_string": "took over %s" % soon, "new_string": "took over %s, done" % soon}),
+            ck("Write", {"file_path": str(kept), "content": "took over %s\nmore\n" % soon}),
+            ck("Write", {"file_path": str(base / "clock-q.md"), "content": "the wrong time `%s` was written\n" % soon}),
+            ck("Read", {"file_path": str(kept)})]
+    check("clock_time: an approximate time whose window starts within the hour is refused when newly written (Bash, Write, "
+          "Edit, MultiEdit); a past window, a sed/grep pattern, a time already in old_string or in the file, a quoted "
+          "time and other tools are left alone", all(c_ref) and not any(c_ok), [soon, gone, c_ref, c_ok])
+    ck_log = rh / "logs" / "clock_time.log"
+    n0 = len(ck_log.read_text(encoding="utf-8").splitlines()) if ck_log.exists() else 0
+    quiet = not ck("Bash", {"command": 'echo "took over %s"' % soon}, "log")
+    n1 = len(ck_log.read_text(encoding="utf-8").splitlines()) if ck_log.exists() else 0
+    off = not ck("Bash", {"command": 'echo "took over %s"' % soon}, "off")
+    n2 = len(ck_log.read_text(encoding="utf-8").splitlines()) if ck_log.exists() else 0
+    check("clock_time: log mode lets the call run and writes one line; off writes nothing",
+          quiet and n1 == n0 + 1 and off and n2 == n1, [quiet, n0, n1, off, n2])
     ve = base / "vault-en"
     en_names = nj["en"]
     (ve / en_names["sys_dir"] / en_names["ai_dir"]).mkdir(parents=True)
@@ -1015,6 +1261,13 @@ def v8_tests(tmp, cfg):
     check("v8 item 26: manager template and PITFALLS name the vault note 02-02 (not a todo-for-me.md in SBK_HOME)",
           "todo-for-me.md" not in mgr and "todo-for-me.md" not in pit and "02-02 我要做的事" in mgr and "02-02 我要做的事" in pit, "")
 
+    # ---- a send step is checked before the user is told to send; topics message the entry only to act ----
+    ent = (KIT / "templates" / "entry-CLAUDE.md").read_text(encoding="utf-8")
+    check("templates: a step the user sends carries two 'checked:' reports and the entry opens them first",
+          "checked: ..." in mgr and "\"checked:\" reports" in ent, "")
+    check("templates: topics message the entry only when there is something to act on (no acknowledgements)",
+          "Message the entry only when there is something for it to act on" in mgr, "")
+
     # ---- the names the templates use are all in the map (so the setup's replacement for another language is complete) ----
     zhnames = list(nj["zh-TW"].values())
     used = set()
@@ -1023,6 +1276,52 @@ def v8_tests(tmp, cfg):
             used.add(m.strip())
     stray = [u for u in used if not any(z.rstrip(".md") in u or u in z for z in zhnames)]
     check("v8 item 20: every numbered Chinese folder or file name in the templates is one the name map has", not stray, stray)
+
+
+def slim_tests(tmp):
+    """entry/slim.py: what a fresh session reads first (task.md, its inbox file) loses day-old finished lines."""
+    hs = tmp / "slimhome"
+    (hs / "managers" / "t").mkdir(parents=True)
+    (hs / "inbox").mkdir()
+    task = hs / "managers" / "t" / "task.md"
+    old = "".join("- 2026-11-%02d: L9%03d finished, result written to the notes %s\r\n  evidence: read back\r\n"
+                  % (10 + k % 18, k, "x" * 60) for k in range(30))
+    head = "# t - task.md\r\n\r\n## Now\r\n- 11-20 L9500 still open (an old date outside Closed stays)\r\n\r\n## Closed\r\n"
+    tail = "- 12-03: L9100 finished today\r\n- [x] 12-02 L9101 finished yesterday\r\n- L9102 undated line\r\n\r\n## Later\r\n- L9600 stays\r\n"
+    task.write_bytes((head + old + tail).encode("utf-8"))
+    small = hs / "managers" / "t" / "small.md"
+    small.write_bytes(b"## Closed\r\n- 2026-11-01: L9700 short\r\n")
+    (hs / "inbox" / "t.md").write_text(
+        "# Inbox for t\n- [x] L9001 | 2026-11-30T10:00 | old ticked\n- [x] L9002 | 2026-12-02T10:00 | yesterday ticked\n"
+        "- [ ] L9003 | 2026-11-20T10:00 | old unticked\n", encoding="utf-8")
+    code = ("import sys, json, datetime; sys.path.insert(0, %r); import slim\n"
+            "now = datetime.datetime(2026, 12, 3, 9, 0)\n"
+            "print(json.dumps([slim.closed(%r, now), slim.closed(%r, now), slim.closed(%r, now), slim.inbox('t', now), slim.inbox('t', now)]))"
+            % (str(KIT / "entry"), str(task), str(task), str(small)))
+    rc, out, err = run(["-c", code], env={"SBK_HOME": str(hs)})
+    try:
+        c1, c2, c3, i1, i2 = json.loads(out.strip().splitlines()[-1])
+    except Exception:
+        c1 = c2 = c3 = i1 = i2 = -1
+    t = task.read_bytes().decode("utf-8")
+    arch = (task.parent / "task-archive.md").read_bytes().decode("utf-8") if (task.parent / "task-archive.md").exists() else ""
+    check("slim: Closed lines older than a day (with their continuation lines) move to task-archive.md; today's and "
+          "yesterday's stay, Now and later sections are untouched, one pointer line is left",
+          c1 > 1500 and "L9029" in arch and "L9000" in arch and "evidence: read back" in arch and "L9029" not in t
+          and "L9100" in t and "L9101" in t and "L9500" in t and "L9600" in t and t.count("Older closed lines: task-archive.md") == 1,
+          out + err + t[:400])
+    check("slim: the file keeps CRLF endings; a second run moves nothing; under 1,500 characters to move is left alone",
+          t.count("\n") == t.count("\r\n") and c2 == 0 and c3 == 0
+          and small.read_bytes() == b"## Closed\r\n- 2026-11-01: L9700 short\r\n", (c2, c3))
+    ib = (hs / "inbox" / "t.md").read_text(encoding="utf-8")
+    ia = (hs / "inbox" / "archive" / "t.md").read_text(encoding="utf-8") if (hs / "inbox" / "archive" / "t.md").exists() else ""
+    check("slim: ticked inbox lines older than a day move to inbox/archive; yesterday's ticked and every unticked line stay",
+          i1 > 0 and i2 == 0 and "L9001" in ia and "L9001" not in ib and "L9002" in ib and "L9003" in ib, out + err + ib)
+    hsrc = (KIT / "entry" / "handover.py").read_text(encoding="utf-8")
+    asrc = (KIT / "entry" / "alarm.py").read_text(encoding="utf-8")
+    check("slim: handover.replace() trims before the fresh session starts; the alarm target 'slim' runs slim.daily()",
+          hsrc.index("slim.closed(d / \"task.md\")") < hsrc.index("rc = session.open_session(name, first")
+          and 'if to == "slim"' in asrc and "slim.daily(now)" in asrc, "")
 
 
 def main():
@@ -1063,6 +1362,313 @@ def main():
         rc, out, _ = run([H / "stop_evidence.py", "--replay", t], None, env)
         check("stop: --replay works", rc == 0 and "BLOCK" in out, out)
 
+        # ---- report_notice: a change the user can see, at the step (seen: a bot joined at 01:14, the entry heard 01:25) ----
+        import datetime as _dt
+        RN = H / "report_notice.py"
+
+        def at(ago, rec):
+            rec = dict(rec)
+            rec["timestamp"] = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            return rec
+
+        def tl(tid, name, inp, ago):
+            r = tool(name, inp)
+            r["message"]["content"][0]["id"] = tid
+            return at(ago, r)
+        tdir = home / "managers" / "contest"
+        edir = home / "entry"
+        tdir.mkdir(parents=True, exist_ok=True)
+        edir.mkdir(parents=True, exist_ok=True)
+        post = {"command": "cd D:/bot && venv/Scripts/python.exe -X utf8 post.py --channel general --file p.txt"}
+        rt = tmp / "rn.jsonl"
+
+        def rn(recs, inp, name="Bash", cwd=tdir, tid="now", e=None):
+            jl(rt, recs)
+            return run([RN], {"hook_event_name": "PostToolUse", "tool_name": name, "tool_input": inp, "tool_use_id": tid,
+                              "transcript_path": str(rt), "cwd": str(cwd)}, e or env)
+        u0 = at(900, user("post the first message"))
+        rc, out, _ = rn([u0, tl("now", "Bash", post, 1)], post)
+        check("report_notice: a post from a topic gets the note to tell the entry at that step",
+              rc == 0 and "report_notice" in out and 'SendMessage to \\"entry\\"' in out and "post.py" in out, out)
+        rpath = home / "routes.md"
+        old_routes = rpath.read_text(encoding="utf-8") if rpath.exists() else None
+        rpath.write_text("# Routes\n\n## Names in the session list\n\n| session | shown as |\n|---|---|\n"
+                                        "| entry | Front desk |\n", encoding="utf-8")
+        rc, out, _ = rn([u0, tl("now", "Bash", post, 1)], post)
+        check("report_notice: the note names the entry as the session list shows it (what SendMessage takes)",
+              rc == 0 and 'SendMessage to \\"Front desk\\"' in out, out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result(), tl("a2", "SendMessage", {"to": "Front desk", "message": "x"}, 50)])
+        rc, out, _ = run([RN], {"hook_event_name": "Stop", "transcript_path": str(rt), "cwd": str(tdir)},
+                         dict(env, SBK_MODE_REPORT_NOTICE="block"))
+        check("report_notice: a message to that name counts as telling the entry", rc == 0 and out.strip() == "", out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result(), tl("a2", "SendMessage", {"to": "Front desk [0ae261]", "message": "x"}, 50)])
+        rc, out, _ = run([RN], {"hook_event_name": "Stop", "transcript_path": str(rt), "cwd": str(tdir)},
+                         dict(env, SBK_MODE_REPORT_NOTICE="block"))
+        check("report_notice: that name with the session list's ' [ref]' counts as telling the entry too", rc == 0 and out.strip() == "", out)
+        if old_routes is None:
+            rpath.unlink()
+        else:
+            rpath.write_text(old_routes, encoding="utf-8")
+        rc, out, _ = rn([u0, tl("now", "Bash", post, 1)], post, cwd=edir)
+        check("report_notice: the entry itself gets no note", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0, tl("now", "Bash", post, 1)], post, cwd=tmp)
+        check("report_notice: a conversation outside the topic folders gets no note", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0], {"command": "grep -n bob owner-todo.md; cat post.py"})
+        check("report_notice: reading the to-do list or a post script is not a step", rc == 0 and out.strip() == "", out)
+        todo = {"command": "python -c \"P='owner-todo.md'; L=open(P).read(); open(P,'w').write(L)\""}
+        done = {"command": "python -X utf8 ../../bin/ledger.py done L0995 --evidence \"read back\""}
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120)], done)
+        check("report_notice: a second step soon after, the entry not told yet: one note was enough", rc == 0 and out.strip() == ""
+              and "(noted already)" in (home / "logs" / "report_notice.log").read_text(encoding="utf-8"), out)
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "SendMessage", {"to": "entry", "message": "x"}, 60)], done)
+        check("report_notice: after a message to the entry the next step gets a note again", rc == 0 and "ledger.py done" in out, out)
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "Bash", {"command": "grep -n \"send.py entry\" notes.md"}, 60)], done)
+        check("report_notice: a grep for 'send.py entry' is not a message to the entry (no new note)", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "Bash", {"command": "python -X utf8 ../../bin/send.py entry \"L0995 done\""}, 60)], done)
+        check("report_notice: running send.py entry is a message to the entry", rc == 0 and "ledger.py done" in out, out)
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "Bash", {"command": "python -X utf8 ../../bin/session.py push entry \"L0995 done\""}, 60)], done)
+        check("report_notice: running session.py push entry is a message to the entry", rc == 0 and "ledger.py done" in out, out)
+        # seen 12-03: the start prompt's own form, a quoted path, was not counted and three turns were stopped
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "Bash", {"command": "python -X utf8 \"C:/x/.sbk/bin/session.py\" push entry \"L0995 done\""}, 60)], done)
+        check("report_notice: session.py push entry with a quoted path is a message to the entry", rc == 0 and "ledger.py done" in out, out)
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), tl("a2", "Bash", {"command": "python 'D:/k/bin/send.py' entry \"L0995 done\""}, 60)], done)
+        check("report_notice: send.py entry with a quoted path is a message to the entry", rc == 0 and "ledger.py done" in out, out)
+        rc, out, _ = rn([u0], {"command": "py ../../bin/ledger.py done L0995 --evidence \"read back\""})
+        check("report_notice: 'py ledger.py done' (the Windows launcher) is a closing step", rc == 0 and "ledger.py done" in out, out)
+        rc, out, _ = rn([u0], {"command": "python -X utf8 \"C:/x/.sbk/bin/ledger.py\" done L0995 --evidence \"read back\""})
+        check("report_notice: a quoted ledger.py path done is a closing step", rc == 0 and "ledger.py done L0995" in out, out)
+        # seen 12-01 (contest): heredoc bodies that only held the words of a post were counted as a post
+        rc, out, _ = rn([u0], {"command": "python -X utf8 - <<'EOF'\np='task.md'\ns=open(p).read()\n"
+                                          "s=s.replace('x', '- next: python.exe -X utf8 post.py --channel general')\nEOF"})
+        check("report_notice: a python script in a heredoc that only names post.py in its text is not a step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0], {"command": "cat > \"C:/x/tmp/now.md\" <<'EOF'\n## Now\n- bot: venv/Scripts/python.exe -X utf8 post.py at 09:00\nEOF"})
+        check("report_notice: a text written with cat <<'EOF' that mentions post.py is not a step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0], {"command": "git commit -q -m \"$(cat <<'EOF'\nbot: python post.py retries; ledger.py done L0995\nEOF\n)\" -- bot.py"})
+        check("report_notice: a commit message in a heredoc that names post.py or ledger.py done is not a step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0], {"command": "bash <<'EOF'\ncd D:/bot && venv/Scripts/python.exe -X utf8 post.py --channel general\nEOF"})
+        check("report_notice: a heredoc fed to a shell runs its lines: a post there is a step", rc == 0 and "post.py" in out, out)
+        rc, out, _ = rn([u0], {"command": "cat <<'EOF' | sh\npython post.py --channel general\nEOF"})
+        check("report_notice: a heredoc piped into sh runs its lines: a post there is a step", rc == 0 and "post.py" in out, out)
+        rc, out, _ = rn([u0, tl("a1", "Bash", todo, 120), at(60, user("bot is in"))], done)
+        check("report_notice: a new message from the user starts a new stretch", rc == 0 and "report_notice" in out, out)
+        nav = lambda tid, url: tl(tid, "mcp__claude-in-chrome__navigate", {"tabId": 5, "url": url}, 300)
+        up = {"tabId": 5, "ref": "r1", "paths": ["D:/x/request.md"]}
+        rc, out, _ = rn([u0, nav("n1", "https://chatgpt.com/?temporary-chat=true")], up, name="mcp__claude-in-chrome__file_upload")
+        check("report_notice: a file upload to an AI chat site (a consult) is not a step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0, nav("n1", "https://github.com/copilot/tasks/47bb78bb")], up, name="mcp__claude-in-chrome__file_upload")
+        check("report_notice: a file upload to GitHub Copilot chat (a consult) is not a step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0, nav("n1", "https://www.kaggle.com/competitions/x/submit")], up, name="mcp__claude-in-chrome__file_upload")
+        check("report_notice: a file upload on a contest page is a step", rc == 0 and "file upload" in out, out)
+        sdir = tmp / "rn" / "subagents"
+        sdir.mkdir(parents=True, exist_ok=True)
+        jl(sdir / "agent-ab12.jsonl", [nav("n1", "https://chatgpt.com/?temporary-chat=true")])
+        jl(rt, [u0])
+        rc, out, _ = run([RN], {"hook_event_name": "PostToolUse", "tool_name": "mcp__claude-in-chrome__file_upload", "tool_input": up,
+                                "tool_use_id": "now", "transcript_path": str(rt), "cwd": str(tdir), "agent_id": "ab12"}, env)
+        check("report_notice: a subagent's upload to an AI chat site (its navigate in its own transcript) is not a step",
+              rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0], up, name="mcp__claude-in-chrome__file_upload")
+        check("report_notice: the same without agent_id (the subagents of the last hour fill the tab) is not a step",
+              rc == 0 and out.strip() == "", out)
+        jl(sdir / "agent-ab12.jsonl", [nav("n1", "https://www.kaggle.com/competitions/x/submit")])
+        rc, out, _ = rn([u0], up, name="mcp__claude-in-chrome__file_upload")
+        check("report_notice: a subagent's upload on a contest page is still a step", rc == 0 and "file upload" in out, out)
+        (sdir / "agent-ab12.jsonl").unlink()
+        click = lambda s: {"action": "left_click", "tabId": 5, "coordinate": [10, 10], "action_summary": s}
+        yt = nav("n1", "https://studio.youtube.com/channel/x")
+        rc, out, _ = rn([u0, yt], click("Opens the file picker for the YouTube upload"), name="mcp__claude-in-chrome__computer")
+        check("report_notice: a click that opens something (a file picker for an upload) is not a step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = rn([u0, yt], click("Publishes the video as public"), name="mcp__claude-in-chrome__computer")
+        check("report_notice: a click that publishes is a step", rc == 0 and "Publishes" in out, out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result()])
+        stop = {"hook_event_name": "Stop", "transcript_path": str(rt), "cwd": str(tdir)}
+        rc, out, _ = run([RN], stop, env)
+        check("report_notice: Stop in the default mode only logs a turn whose post the entry never heard",
+              rc == 0 and out.strip() == "" and "warn: stop" in (home / "logs" / "report_notice.log").read_text(encoding="utf-8"), out)
+        envr = dict(env, SBK_MODE_REPORT_NOTICE="block")
+        rc, out, _ = run([RN], stop, envr)
+        check("report_notice: Stop in block mode stops that turn once", rc == 0 and '"decision": "block"' in out, out)
+        rc, out, _ = run([RN], dict(stop, stop_hook_active=True), envr)
+        check("report_notice: ... and the second Stop passes", rc == 0 and out.strip() == "", out)
+        # seen 12-02 (21:54 / 22:00): the session answered 'not his to see', a task notification ended the turn
+        # again, and the same uploads stopped it a second time
+        asked = at(80, {"type": "user", "isMeta": True, "message": {"role": "user", "content":
+                        "Stop hook feedback:\nThis turn changed what the user can see and the entry has not heard it: "
+                        "out: python post.py. Send \"entry\" one line now"}})
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result(), asked, at(70, user("<task-notification>done</task-notification>"))])
+        rc, out, _ = run([RN], stop, envr)
+        check("report_notice: steps already put to the session by this hook's Stop do not stop a later Stop again",
+              rc == 0 and out.strip() == "", out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result(), asked, tl("a3", "Bash", post, 40), result()])
+        rc, out, _ = run([RN], stop, envr)
+        check("report_notice: ... but a new post after that request still stops the turn", rc == 0 and '"decision": "block"' in out, out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result(), tl("a2", "SendMessage", {"to": "entry", "message": "posted"}, 50)])
+        rc, out, _ = run([RN], stop, envr)
+        check("report_notice: Stop passes when the entry heard after the step", rc == 0 and out.strip() == "", out)
+        rc, out, _ = run([RN], dict(stop, cwd=str(edir)), envr)
+        check("report_notice: Stop never stops the entry", rc == 0 and out.strip() == "", out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result()])
+        mdir = home / "managers" / "maintenance"
+        mdir.mkdir(parents=True, exist_ok=True)
+        rc, out, _ = run([RN], dict(stop, cwd=str(mdir)), envr)
+        check("report_notice: Stop in block mode never stops the maintenance session (it reports each job when it closes it)",
+              rc == 0 and out.strip() == "", out)
+        jl(rt, [u0, tl("a1", "Bash", {"command": "python bin/ledger.py done L0001 --evidence x"}, 100), result()])
+        rc, out, _ = run([RN], stop, envr)
+        check("report_notice: Stop in block mode passes a turn whose only untold step closed a tracker item",
+              rc == 0 and out.strip() == "" and "warn: stop" in (home / "logs" / "report_notice.log").read_text(encoding="utf-8"), out)
+        jl(rt, [u0, tl("a1", "Bash", post, 100), result()])
+        rc, out, _ = run([RN, "--replay", rt], None, env)
+        check("report_notice: --replay lists the note and the stop", rc == 0 and "NOTE" in out and "STOP" in out, out)
+
+        # ---- todo_dates: only a date someone outside set is shown as due (seen: a topic's own early dates were
+        # passed on as due and the user was asked to send files nobody wanted) ----
+        tpath = home / "owner-todo.md"
+        old_todo = tpath.read_text(encoding="utf-8") if tpath.exists() else None
+
+        def todo_rows(*rows):
+            tpath.write_text("# To-do\n\n| item | 期限 | where | 主題 | read back |\n|---|---|---|---|---|\n"
+                             + "".join("| %s | %s | x | %s | x |\n" % r for r in rows)
+                             + "\nOther notes\n\n| a | 1/2 |\n", encoding="utf-8")
+        ed = {"file_path": str(tpath), "old_string": "x", "new_string": "| Third talk files | x |"}
+        todo_rows(("Third talk files", "12/3 14:10（draft 11/30 前、others 12/2 前傳）", "contest"),
+                  ("Other topic row", "11/29 今天", "grad"))
+        rc, out, _ = rn([u0], ed, name="Edit")
+        check("todo_dates: the topic's own early dates in the deadline cell get the note, in the same answer as the report note",
+              rc == 0 and "[todo_dates]" in out and "11/30" in out and "12/2" in out and "[report_notice]" in out
+              and out.count("hookSpecificOutput") == 1, out)
+        check("todo_dates: the note says what to write when nobody outside set a date, and not to dress an own date up "
+              "with a source word (the way past the check)", "沒有期限" in out and "Never put a source word" in out, out)
+        check("todo_dates: a row of another topic this write did not touch is not named", "Other topic row" not in out, out)
+        rc, out, _ = rn([u0], ed, name="Edit", cwd=edir)
+        check("todo_dates: the entry writing that row gets the note too (no report note there)",
+              rc == 0 and "[todo_dates]" in out and "[report_notice]" not in out, out)
+        rc, out, _ = rn([u0], ed, name="Edit", e=dict(env, SBK_MODE_TODO_DATES="off"))
+        check("todo_dates: mode off gives no note", rc == 0 and "[todo_dates]" not in out, out)
+        rc, out, _ = run([RN, "--dates", tpath], None, env)
+        check("todo_dates: --dates lists the rows it would name", rc == 0 and "Third talk files" in out and "11/30" in out, out)
+        todo_rows(("Third talk files", "12/3 14:10（the teacher set only this time）", "contest"),
+                  ("Upload", "12/4（portal closes 12/9 17:00）", "contest"))
+        rc, out, _ = rn([u0], dict(ed, new_string="| Third talk files | x |\n| Upload | x |"), name="Edit")
+        check("todo_dates: a date with its outside source passes; a buffer next to the real deadline is named alone",
+              rc == 0 and "[todo_dates]" in out and "Upload: 12/4" in out and "Third talk" not in out and "12/9" not in out, out)
+        rc, out, _ = rn([u0], {"command": "grep -n bob owner-todo.md 2>/dev/null; ls x 2>&1"})
+        check("report_notice: a read of the to-do list with 2>/dev/null is not a write", rc == 0 and out.strip() == "", out)
+        t_old = time.time() - 3600
+        os.utime(tpath, (t_old, t_old))
+        rc, out, _ = rn([u0], {"command": "python -c \"open('notes.md','w').write('see owner-todo.md')\""})
+        check("report_notice: a shell step naming the to-do list while it did not change is not a to-do write",
+              rc == 0 and out.strip() == "", out)
+        todo_rows(("Third talk files", "12/3 14:10（draft 11/30 前）", "contest"))
+        rc, out, _ = rn([u0], {"command": "python -c \"P='owner-todo.md'; open(P,'a').write('')\""})
+        check("report_notice: a shell step that changed the to-do list counts, with its dates checked",
+              rc == 0 and "to-do list was changed" in out and "[todo_dates]" in out, out)
+        run_py = {"command": "python -X utf8 upd.py"}
+        upd = tl("w1", "Write", {"file_path": str(tdir / "upd.py"), "content": "p = 'C:/x/owner-todo.md'\nopen(p, 'a').write('')\n"}, 20)
+        rc, out, _ = rn([u0, upd, tl("now", "Bash", run_py, 3)], run_py)
+        check("report_notice: a script run that changed the to-do list counts though the command never names it "
+              "(the script, gone from disk, is read from its Write in the transcript)",
+              rc == 0 and "to-do list was changed" in out and "[todo_dates]" in out and "11/30" in out, out)
+        long_run = {"command": "python -X utf8 train.py --epochs 3"}
+        train = tl("w2", "Write", {"file_path": str(tdir / "train.py"), "content": "print('fit the model')\n"}, 600)
+        rc, out, _ = rn([u0, train, tl("now", "Bash", long_run, 300)], long_run)
+        check("report_notice: a long command whose script never names the to-do list is not its writer when another "
+              "session changes the list meanwhile (12-01: one write reached four topics)", rc == 0 and out.strip() == "", out)
+        grep_run = {"command": "grep -n -i \"funding\" owner-todo.md | cut -c1-300; echo ---"}
+        rc, out, _ = rn([u0, tl("now", "Bash", grep_run, 300)], grep_run)
+        check("report_notice: ... nor a read of the list (grep) that happened to span another session's write",
+              rc == 0 and out.strip() == "", out)
+        t_old = time.time() - 60
+        os.utime(tpath, (t_old, t_old))
+        rc, out, _ = rn([u0, upd, tl("now", "Bash", run_py, 3)], run_py)
+        check("report_notice: ... but not when the list changed before that step began", rc == 0 and out.strip() == "", out)
+        todo_rows(("Third talk files", "12/3 14:10（draft 11/30 前）", "contest"))  # the list changed just now
+        look = {"command": "Get-ChildItem C:/x | Select-Object Name,LastWriteTime | Out-String; Get-Content owner-todo.md -TotalCount 15"}
+        rc, out, _ = rn([u0, tl("now", "PowerShell", look, 3)], look, name="PowerShell")
+        check("report_notice: a read of the list that also prints LastWriteTime is not a write though the list changed "
+              "meanwhile (12-03 pc: it stopped a turn)", rc == 0 and out.strip() == "", out)
+        saved = {"command": "cat > handover.py <<'EOF'\nP = 'owner-todo.md'\nopen('task.md', 'w').write(P)\nEOF\necho saved"}
+        rc, out, _ = rn([u0, tl("now", "Bash", saved, 3)], saved)
+        check("report_notice: a script text saved with cat <<'EOF' that names the list is not a write of it (12-02 pc)",
+              rc == 0 and out.strip() == "", out)
+        fed = {"command": "python - <<'EOF'\nP = 'owner-todo.md'\nopen(P, 'a').write('')\nEOF"}
+        rc, out, _ = rn([u0, tl("now", "Bash", fed, 3)], fed)
+        check("report_notice: ... but a script fed to python in a heredoc that writes the list is", rc == 0
+              and "to-do list was changed" in out, out)
+        named = {"command": "python - <<'EOF'\nopen('task.md', 'w').write('do not touch owner-todo.md')\nEOF"}
+        stop_b = {"hook_event_name": "Stop", "transcript_path": str(rt), "cwd": str(tdir)}
+        jl(rt, [u0, tl("s9", "Bash", named, 100), result()])
+        rc, out, _ = run([RN], stop_b, envr)
+        check("report_notice: Stop in block mode passes a shell step that only names the list when the step-time check "
+              "did not log it as a write (12-02..03: 5 of 10 such stops were false)", rc == 0 and out.strip() == "", out)
+        todo_rows(("Third talk files", "12/3 14:10（draft 11/30 前）", "contest"))
+        rc, out, _ = rn([u0, tl("s1", "Bash", fed, 3)], fed, tid="s1")
+        jl(rt, [u0, tl("s1", "Bash", fed, 3), result()])
+        rc, out, _ = run([RN], stop_b, envr)
+        check("report_notice: ... and stops the turn for a shell step the step-time check logged as a write",
+              rc == 0 and '"decision": "block"' in out and "to-do list" in out, out)
+        jl(rt, [u0, tl("e1", "Edit", ed, 100), result()])
+        rc, out, _ = run([RN], stop_b, envr)
+        check("report_notice: ... and for an Edit of the list", rc == 0 and '"decision": "block"' in out, out)
+
+        def res(tid, ago):
+            r = result()
+            r["message"]["content"][0]["tool_use_id"] = tid
+            return at(ago, r)
+        os.utime(tpath, (time.time() - 60, time.time() - 60))  # the list changed 60 s ago
+        jl(rt, [u0, tl("n1", "Bash", fed, 70), res("n1", 50)])
+        rc, out, _ = run([RN], stop_b, envr)
+        check("report_notice: ... and for a shell write of the list whose step-time check never ran, when the list "
+              "changed while it ran (12-02: 7,818 PostToolUse runs cancelled by a hung hook)",
+              rc == 0 and '"decision": "block"' in out and "to-do list" in out, out)
+        jl(rt, [u0, tl("n2", "Bash", fed, 300), res("n2", 280)])
+        rc, out, _ = run([RN], stop_b, envr)
+        check("report_notice: ... but not when the list changed after that step ended", rc == 0 and out.strip() == "", out)
+
+        # ---- todo_checked: a row asking him to send names a check record newer than what he sends (seen 11-26..28:
+        # told to send or pay, then told to wait; 12-02 a row said checked while its PDFs were remade after the check) ----
+        art = tmp / "send" / "form.pdf"
+        art.parent.mkdir(parents=True, exist_ok=True)
+        art.write_text("pdf", encoding="utf-8")
+        rec = tmp / "send" / "check-report.md"
+        rec.write_text("read back", encoding="utf-8")
+        t0 = time.time() - 7200
+        os.utime(art, (t0, t0))
+        os.utime(rec, (t0 + 600, t0 + 600))
+
+        def check_rows(*rows):
+            tpath.write_text("# To-do\n\n| item | 期限 | where | 主題 | read back |\n|---|---|---|---|---|\n"
+                             + "".join("| %s | x | %s | contest | x |\n" % r for r in rows), encoding="utf-8")
+        ced = {"file_path": str(tpath), "old_string": "x", "new_string": "| 上傳表單到報名系統 | x |"}
+        check_rows(("上傳表單到報名系統", "%s；查核：%s" % (art, rec)))
+        rc, out, _ = rn([u0], ced, name="Edit")
+        check("todo_checked: a send row whose 查核 record is newer than the file it sends gets no note",
+              rc == 0 and "[todo_checked]" not in out, out)
+        os.utime(art, (t0 + 1800, t0 + 1800))
+        rc, out, _ = rn([u0], ced, name="Edit")
+        check("todo_checked: a file remade after its 查核 is named, with both times, at the to-do write",
+              rc == 0 and "[todo_checked]" in out and "form.pdf changed" in out and "after the newest 查核" in out, out)
+        rd = {"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": str(tpath)}, "cwd": str(edir)}
+        rc, out, _ = run([H / "read_whole.py"], rd, env)
+        check("todo_checked: the entry reading the to-do list gets the note before it passes a row on",
+              rc == 0 and "[todo_checked]" in out and "form.pdf changed" in out, out)
+        rc, out, _ = run([H / "read_whole.py"], dict(rd, cwd=str(tdir)), env)
+        check("todo_checked: a topic reading the list gets no note there", rc == 0 and out.strip() == "", out)
+        rc, out, _ = run([H / "read_whole.py"], rd, dict(env, SBK_MODE_TODO_CHECKED="off"))
+        check("todo_checked: mode off gives no note", rc == 0 and out.strip() == "", out)
+        check_rows(("**可以上傳（12-02 00:14；查核通過）**：上傳表單到報名系統", str(art)), ("先別上傳 the draft", str(art)),
+                   ("已送出 the fee form", str(art)),
+                   ("Reading list 上傳期限 12/9", str(art)), ("pay the fee", "%s；查核：%s" % (art, tmp / "gone.md")))
+        rc, out, _ = run([RN, "--checked", tpath], None, env)
+        check("todo_checked: a send row with no 查核 and one whose record is gone are named; a held row, a done send "
+              "and a deadline word are not; a row's name leaves out its bracketed status note",
+              rc == 0 and "可以上傳：上傳表單到報名系統: no 查核" in out and "pay the fee: 查核 file missing"
+              in out and "draft" not in out and "fee form" not in out and "Reading list" not in out, out)
+        if old_todo is None:
+            tpath.unlink()
+        else:
+            tpath.write_text(old_todo, encoding="utf-8")
+
         # ---- compaction re-injection ----
         t2 = tmp / "t2.jsonl"
         jl(t2, [user("first request: tidy my notes"),
@@ -1091,6 +1697,18 @@ def main():
         rc, out, _ = run([H / "read_whole.py"], {"tool_name": "Bash", "cwd": str(tmp),
                                                  "tool_input": {"command": "head -n 5 README.md"}}, env)
         check("read_whole: outside the vault is left alone", out.strip() == "", out)
+        # an existing notes folder named in the config needs no marker file put into it
+        bare = tmp / "barevault"
+        (bare / "a").mkdir(parents=True)
+        (bare / "a" / "n.md").write_text("---\nstatus: active\n---\n\n" + "line\n" * 12, encoding="utf-8")
+        ev_bare = {"tool_name": "Bash", "cwd": str(bare), "tool_input": {"command": 'head -n 5 "a/n.md"'}}
+        rc, out, _ = run([H / "read_whole.py"], ev_bare, env)
+        check("vault: a folder with no marker and not named anywhere is not a vault", out.strip() == "", out)
+        rc, out, _ = run([H / "read_whole.py"], ev_bare, dict(env, SBK_VAULT=str(bare)))
+        check("vault: the folder named by the config or SBK_VAULT is the vault without a marker file",
+              '"permissionDecision": "deny"' in out, out)
+        rc, out, _ = run([H / "read_whole.py"], ev_bare, dict(env, SBK_VAULT=str(tmp / "no-such-folder")))
+        check("vault: a named folder that does not exist is ignored", out.strip() == "", out)
         for cmd, expect in [("git push origin main", True), ("git commit --no-verify -m x", True),
                             ("git reset --hard HEAD~1", True), ("rm -rf build", True),
                             ("git status && ls", False), ("git commit -m x", False)]:
@@ -1139,6 +1757,11 @@ def main():
         check("send: lands in the inbox", rc == 0 and "L0002" in out and "summarise chapter 3" in (home / "inbox" / "study.md").read_text(encoding="utf-8"), out + err)
         rc, out, err = run([KIT / "entry" / "send.py", "study", "summarise chapter 3", "--ledger", "L0002"], env=env)
         check("send: same text is not added twice", "already in the inbox" in out, out + err)
+        (home / "managers" / "lab").mkdir(parents=True)
+        rc, out, err = run([KIT / "entry" / "send.py", "lab", "FYI: chapter 3 is with study", "--ledger", "L0002"], env=env)
+        led = (home / "ledger.md").read_text(encoding="utf-8")
+        check("send: an FYI about an item another topic holds keeps its owner",
+              rc == 0 and "dispatched:study" in led and "dispatched:lab" not in led and "stays dispatched:study" in err, out + err + led)
         rc, out, _ = run([H / "inbox_notice.py"], {"cwd": str(home / "managers" / "study"), "hook_event_name": "SessionStart"}, env)
         check("inbox: off by default (Basic)", rc == 0 and out.strip() == "", out)
         envi = dict(env, SBK_MODE_INBOX_NOTICE="warn")
@@ -1146,10 +1769,95 @@ def main():
         check("inbox: warn mode (Advanced): manager sees its inbox and open tasks", "summarise chapter 3" in out and "1 open" in out, out)
         rc, out, _ = run([H / "inbox_notice.py"], {"cwd": str(tmp), "hook_event_name": "SessionStart"}, envi)
         check("inbox: other folders get nothing", out.strip() == "", out)
+        # the notes folder's rule file is put into a kit session at start (an attached folder's
+        # CLAUDE.md import is not followed, so "read its AGENTS.md first" was only a sentence)
+        rv = tmp / "rulesvault"
+        rv.mkdir()
+        (rv / "AGENTS.md").write_text("# Rules of these notes\nRULE-KIWI: never delete a note.\n", encoding="utf-8")
+        envr = dict(envi, SBK_VAULT=str(rv))
+        rc, out, _ = run([H / "inbox_notice.py"], {"cwd": str(home / "managers" / "study"), "hook_event_name": "SessionStart"}, envr)
+        check("inbox: SessionStart puts the notes folder's AGENTS.md into the session, word for word",
+              "RULE-KIWI: never delete a note." in out and "summarise chapter 3" in out, out)
+        (home / "inbox" / "study.md").open("a", encoding="utf-8").write("- [ ] L0099 one more line\n")
+        rc, out, _ = run([H / "inbox_notice.py"], {"cwd": str(home / "managers" / "study"), "hook_event_name": "UserPromptSubmit"}, envr)
+        check("inbox: a later prompt shows the new line without repeating the rules", "L0099" in out and "RULE-KIWI" not in out, out)
+        check("inbox: a later prompt shows only the line not shown before (L1077 D3)",
+              "summarise chapter 3" not in out and "open items" not in out, out)
+        (home / "managers" / "study" / "task.md").open("a", encoding="utf-8").write("- [ ] another step\n")
+        rc, out, _ = run([H / "inbox_notice.py"], {"cwd": str(home / "managers" / "study"), "hook_event_name": "UserPromptSubmit"}, envr)
+        check("inbox: a prompt after an open-task count change alone gets nothing (L1077 D3)", out.strip() == "", out)
+        tf = home / "managers" / "study" / "task.md"
+        tf.write_text(tf.read_text(encoding="utf-8").replace("- [ ] another step\n", ""), encoding="utf-8")
+        (rv / "AGENTS.md").write_text("\n".join("line %04d of the rules, forty characters long" % i for i in range(400)), encoding="utf-8")
+        rc, out, _ = run([H / "inbox_notice.py"], {"cwd": str(home / "managers" / "study"), "hook_event_name": "SessionStart"}, envr)
+        ctx = (json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else "")
+        check("inbox: a long rule file is cut at a line end under 10,000 characters and says where to read the rest",
+              0 < len(ctx) < 10000 and "[cut after line" in ctx and "of 400" in ctx and (rv / "AGENTS.md").as_posix() in ctx, ctx[-200:])
+        lines = (home / "inbox" / "study.md").read_text(encoding="utf-8").splitlines(True)
+        (home / "inbox" / "study.md").write_text("".join(x for x in lines if "L0099" not in x), encoding="utf-8")
+        rc, out, _ = run([H / "inbox_notice.py"], {"cwd": str(home / "managers" / "study"), "hook_event_name": "SessionStart"}, envi)
+        check("inbox: no notes folder set: the notice still works, no rules part", "summarise chapter 3" in out and "word for word" not in out, out)
         rc, out, err = run([L, "done", "L0001", "--evidence", "opened notes folder, 3 files renamed"], env=env)
         check("ledger: done with evidence", rc == 0, out + err)
         rc, out, _ = run([L, "list"], env=env)
         check("ledger: list shows only open", "L0002" in out and "L0001" not in out, out)
+        # a professor's mail handed out as "resend the invites in the portal" was closed with no reply drafted
+        rc, out, err = run([KIT / "entry" / "send.py", "study",
+                            "Prof. Chang mail 09:04 thread 1a1f27fa6519a569: resend the UT and Purdue invites in the portal"], env=env)
+        lid = out.split()[0] if out else ""
+        led = (home / "ledger.md").read_text(encoding="utf-8")
+        inb = (home / "inbox" / "study.md").read_text(encoding="utf-8")
+        check("ledger: an item about a person's mail gets the reply note (tracker and inbox)",
+              rc == 0 and led.count("a reply draft in that thread") == 1 and "a reply draft in that thread" in inb, out + err)
+        rc, out, err = run([L, "done", lid, "--evidence", "UT and Purdue portals show the invites re-sent 11-27 10:05"], env=env)
+        check("ledger: closing it without saying where the reply is refused", rc != 0 and "reply" in (out + err), out + err)
+        rc, out, err = run([L, "done", lid, "--evidence", "portals re-sent 10:05; reply draft in thread 1a1f27fa6519a569 read back"], env=env)
+        check("ledger: closing it with the reply draft named passes", rc == 0, out + err)
+        # 11-29: a topic, handed one part of L0582 with --ledger, closed the whole item with its part's evidence
+        rc, out, _ = run([L, "add", "use every quota before its reset", "--to", "study"], env=env)
+        lo = out.strip()
+        lab_dir, study_dir, entry_dir = home / "managers" / "lab", home / "managers" / "study", home / "managers" / "entry"
+        entry_dir.mkdir(parents=True, exist_ok=True)
+        rc, out, err = run([L, "done", lo, "--evidence", "my part: notebook made, 39 sources"], env=env, cwd=str(lab_dir))
+        led = (home / "ledger.md").read_text(encoding="utf-8")
+        check("ledger: a topic cannot close an item another topic owns (tick your line, tell the owner)",
+              rc != 0 and "belongs to study" in err and ("- %s | dispatched:study |" % lo) in led, out + err)
+        rc, out, err = run([L, "done", lo, "--evidence", "all parts measured, table opened"], env=env, cwd=str(study_dir))
+        check("ledger: the owning topic closes it", rc == 0 and ("- %s | done |" % lo) in (home / "ledger.md").read_text(encoding="utf-8"), out + err)
+        rc, out, err = run([L, "reopen", lo, "study", "--evidence", "closed by mistake: two parts still open"], env=env, cwd=str(entry_dir))
+        led = (home / "ledger.md").read_text(encoding="utf-8")
+        check("ledger: reopen puts a wrongly closed item back with the reason and the old evidence",
+              rc == 0 and ("- %s | dispatched:study |" % lo) in led and "closed by mistake" in led and "was done: all parts measured" in led, out + err)
+        rc, out, err = run([L, "reopen", lo, "--evidence", "again, but it is open"], env=env)
+        check("ledger: reopen refuses an item that is not closed", rc != 0 and "not closed" in err, out + err)
+        rc, out, err = run([L, "done", lo, "--evidence", "entry opened the table, all parts there"], env=env, cwd=str(entry_dir))
+        check("ledger: the entry may close any item", rc == 0, out + err)
+        rc, out, err = run([L, "verify", lo, "--evidence", "I checked my own result page"], env=env, cwd=str(study_dir))
+        check("ledger: a topic cannot verify (the entry's step)", rc != 0 and "entry" in err, out + err)
+        rc, out, err = run([L, "reopen", lo, "lab", "--evidence", "study thinks lab should redo it"], env=env, cwd=str(study_dir))
+        check("ledger: a topic cannot reopen an item for another topic", rc != 0 and "only the entry" in err, out + err)
+        rc, out, err = run([L, "reopen", lo, "study", "--evidence", "study takes it back: one part missing"], env=env, cwd=str(study_dir))
+        check("ledger: a topic may reopen an item into itself", rc == 0 and "dispatched:study" in out, out + err)
+        rc, out, err = run([L, "add", "read the bank mail and note the maintenance window", "--done-when", "no reply owed, note written"], env=env)
+        check("ledger: a mail item whose text already covers the reply gets no note",
+              rc == 0 and "a reply draft in that thread" not in [x for x in (home / "ledger.md").read_text(encoding="utf-8").splitlines() if out.strip() in x][0], out + err)
+        run([L, "done", out.strip(), "--evidence", "note written in 61-01"], env=env)
+        # 12-01: the word "line" ("one line to the entry") matched LINE the app: 52 of 129 notes on a real tracker
+        rc, out, err = run([L, "add", "weekly review; one line to the entry"], env=env)
+        lw = out.strip()
+        rc2, out2, err2 = run([L, "add", "answer the LINE message from the landlord"], env=env)
+        rows = (home / "ledger.md").read_text(encoding="utf-8").splitlines()
+        check("ledger: the word 'line' gets no reply note; a LINE message does",
+              rc == 0 and rc2 == 0 and "a reply draft in that thread" not in [x for x in rows if lw in x][0]
+              and "a reply draft in that thread" in [x for x in rows if out2.strip() in x][0], out + err + out2 + err2)
+        lp = home / "ledger.md"
+        lp.write_text(lp.read_text(encoding="utf-8").replace(
+            "weekly review; one line to the entry", "weekly review; one line to the entry; reply: if the sender waits for "
+            "an answer, a reply draft in that thread (read back) and the user's to-do row are part of done; if none is "
+            "owed, the closing evidence says why"), encoding="utf-8")
+        rc, out, err = run([L, "done", lw, "--evidence", "review files opened, 9 steps"], env=env)
+        check("ledger: an item the old pattern noted for the word 'line' closes without reply evidence", rc == 0, out + err)
+        run([L, "drop", out2.strip(), "--evidence", "test item"], env=env)
         (home / "alarms.md").write_text(
             "| id | when | to | text |\n|---|---|---|---|\n"
             "| A01 | daily 21:00 | entry | review the ledger |\n"
@@ -1168,6 +1876,16 @@ def main():
         check("alarm: same unfinished alarm is not added twice", "skipped (same alarm still open)" in out, out + err)
         rc, out, err = run([A, "--prune"], env=env)
         check("alarm: prune removes fired one-time rows", "removed 1" in out, out + err)
+        rc, out, err = run([A, "--add", "daily 08:00", "study", "check the course page"], env=env)
+        rc2, out2, err2 = run([A, "--add", "once 2030-01-01 09:00", "entry", "second row"], env=env)
+        tab = (home / "alarms.md").read_text(encoding="utf-8")
+        check("alarm: --add takes the next free id each time", out.strip() == "A03" and out2.strip() == "A04"
+              and "| A03 | daily 08:00 | study | check the course page |" in tab, out + err + out2 + err2 + tab)
+        rc, out, err = run([A, "--add", "sometimes", "study", "x"], env=env)
+        check("alarm: --add refuses a schedule it cannot read", rc != 0 and "cannot read" in out, out + err)
+        (home / "alarms.md").write_text(tab + "| A04 | daily 07:00 | study | clash |\n", encoding="utf-8")
+        rc, out, err = run([A, "--list"], env=env)
+        check("alarm: --list warns about one id on two rows", "same id on more than one row: A04" in out, out + err)
 
         # ---- Full plan: maintenance, monthly rows, computer off, live routing (session.py), wake limits ----
         hw = tmp / "home-wake"
@@ -1182,7 +1900,7 @@ def main():
         (hw / "config.json").write_text(json.dumps(tcfg), encoding="utf-8")
         agents = tmp / "agents.json"
         agents.write_text("[]", encoding="utf-8")
-        cdir = tmp / "cfgdir"
+        cdir = tmp / "skip-cfgdir"
         (cdir / "projects" / "p").mkdir(parents=True)
         envw = {"SBK_HOME": str(hw), "SBK_VAULT": "", "ANTHROPIC_API_KEY": "", "SBK_AGENTS_JSON": str(agents),
                 "CLAUDE_CONFIG_DIR": str(cdir)}
@@ -1214,7 +1932,7 @@ def main():
         envl = dict(envw, SBK_SESSION_DRYRUN="1")
         (hw / "config.json").write_text(json.dumps(dict(tcfg, routing="live", vault=str(vault),
                                                          wake_limits={"per_day": 2, "min_gap_min": 120})), encoding="utf-8")
-        (hw / "inbox" / "study.md").write_text("- [ ] L0009 | x | read chapter 4\n", encoding="utf-8")
+        (hw / "inbox" / "study.md").write_text("- [ ] ALARM | x | read chapter 4 (scheduled work: the wake limits apply)\n", encoding="utf-8")
         rc, out, err = run([A, "--tick", "--now", "2026-12-21T09:00"], env=envl)
         check("routing: tick starts a session with waiting work in the background (claude --bg, accepts messages)",
               "claude --bg -n study" in out and "crossSessionInbound" in out and "--add-dir" in out
@@ -1222,9 +1940,25 @@ def main():
         check("routing: background sessions never wait at a permission prompt (dontAsk; python allowed in Bash and PowerShell)",
               "--permission-mode dontAsk" in out and "acceptEdits" not in out
               and "PowerShell(python:*)" in S.read_text(encoding="utf-8"), out + err)
+        (hw / "config.json").write_text(json.dumps(dict(tcfg, routing="live", vault=str(vault), keep_entry=True,
+                                                         wake_limits={"per_day": 2, "min_gap_min": 120})), encoding="utf-8")
+        (hw / "entry").mkdir(exist_ok=True)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-21T09:20"], env=envl)
+        rc2, out2, err2 = run([A, "--tick", "--now", "2026-12-21T09:22"], env=envl)
+        check("keep_entry: the tick starts the entry again when it is not running, outside the daily limit, and not twice within 10 minutes",
+              "claude --bg -n entry" in out and "entry: started again" in out and "-n entry" not in out2, out + err + out2 + err2)
+        (hw / "config.json").write_text(json.dumps(dict(tcfg, routing="live", vault=str(vault),
+                                                         wake_limits={"per_day": 2, "min_gap_min": 120})), encoding="utf-8")
         rc, out, err = run([A, "--tick", "--now", "2026-12-21T09:30"], env=envl)
         check("wake limits: the daily cap stops further starts; the work waits in the inbox",
               "study waits: daily limit 2 reached" in out and "claude --bg" not in out, out + err)
+        inb = hw / "inbox" / "study.md"
+        keep_inbox = inb.read_text(encoding="utf-8") if inb.exists() else ""
+        inb.write_text(keep_inbox + "- [ ] L0999 | 2026-12-21T09:31 | a request from the entry\n", encoding="utf-8")
+        rc, out, err = run([A, "--tick", "--now", "2026-12-21T09:32"], env=envl)
+        check("wake limits: a request from the entry in the inbox is not held by the daily cap (only ALARM rows are scheduled work)",
+              "study waits: daily limit" not in out and "claude --bg -n study" in out, out + err)
+        inb.write_text(keep_inbox, encoding="utf-8")
         rc, out, err = run([A, "--tick", "--now", "2026-12-22T09:05"], env=envl)
         check("wake limits: a new day starts again", "opened study" in out, out + err)
         (hw / "config.json").write_text(json.dumps(dict(tcfg, routing="live", vault=str(vault),
@@ -1232,7 +1966,7 @@ def main():
         rc, out, err = run([A, "--tick", "--now", "2026-12-22T10:00"], env=envl)
         check("wake limits: at most one start per session per minimum gap",
               "study waits: woken less than 120 minutes ago" in out and "claude --bg" not in out, out + err)
-        (hw / "inbox" / "study.md").write_text("- [x] L0009 | x | read chapter 4\n", encoding="utf-8")
+        (hw / "inbox" / "study.md").write_text("- [x] ALARM | x | read chapter 4 (scheduled work: the wake limits apply)\n", encoding="utf-8")
         mi.write_text(mi.read_text(encoding="utf-8").replace("- [ ]", "- [x]"), encoding="utf-8")
         rc, out, err = run([A, "--tick", "--now", "2026-12-22T14:00"], env=envl)
         check("routing: nothing waiting -> nothing started (the tick uses no quota)", "claude" not in out, out + err)
@@ -1257,6 +1991,597 @@ def main():
         rc, out, err = run([S, "open", "work"], env=envl)
         check("session cap: an idle session with nothing waiting is stopped to make room",
               rc == 0 and "claude stop id1" in out and "claude --bg -n work" in out, out + err)
+        # over the cap (it was lowered while more were running): every idle one needed is stopped, not just one
+        (hw / "managers" / "beta").mkdir(parents=True, exist_ok=True)
+        ag(("study", "busy"), ("maintenance", "idle"), ("beta", "idle"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session cap: 3 running with a cap of 2 -> both idle ones are stopped before a new one starts",
+              rc == 0 and "claude stop id1" in out and "claude stop id2" in out and "claude --bg -n work" in out, out + err)
+        # churn 11-28: an idle session waiting for its hand-over keeps its place; the new one waits
+        agents.write_text(json.dumps([{"pid": 100, "id": "id0", "name": "study", "status": "busy", "kind": "background",
+                                       "cwd": str(hw / "managers" / "study"), "startedAt": 0, "sessionId": "sess-study"},
+                                      {"pid": 101, "id": "id1", "name": "maintenance", "status": "idle", "kind": "background",
+                                       "cwd": str(hw / "managers" / "maintenance"), "startedAt": 0,
+                                       "sessionId": "sess-maintenance"}]), encoding="utf-8")
+        hdf = hw / "state" / "handover_due.json"
+        hdf.parent.mkdir(parents=True, exist_ok=True)
+        hdf.write_text(json.dumps({"maintenance": {"ts": time.time() - 120, "session": "sess-maintenance"}}), encoding="utf-8")
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session cap: an idle session waiting for its hand-over is not stopped for another topic; the new one waits",
+              rc == 3 and "claude stop" not in out and "claude --bg -n work" not in out, out + err)
+        hdf.write_text(json.dumps({"maintenance": {"ts": time.time() - 7200, "session": "sess-maintenance"}}), encoding="utf-8")
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session cap: ... but a hand-over flag older than handover_hold_min no longer holds the place",
+              rc == 0 and "claude stop id1" in out and "claude --bg -n work" in out, out + err)
+        hdf.unlink()
+        ag(("study", "busy"), ("maintenance", "busy"), ("beta", "idle"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session cap: over the cap with too few idle -> the idle one is still stopped, the new one waits (exit 3)",
+              rc == 3 and "claude stop id2" in out and "claude --bg" not in out and "CAP: 2 of 2" in out, out + err)
+        # two live conversations of one topic: the idle extra is stopped (by its own id), the busy one kept
+        ag(("study", "busy"), ("study", "idle"))
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.dedupe())" % str(KIT / "entry")], env=envl)
+        check("session duplicates: a second live conversation of one topic is stopped by its id when idle; the busy one stays",
+              "claude stop id1" in out and "claude stop id0" not in out and "kept id0" in out, out + err)
+        ag(("study", "busy"), ("study", "busy"))
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.dedupe())" % str(KIT / "entry")], env=envl)
+        check("session duplicates: two busy conversations of one topic are reported, neither is stopped",
+              "claude stop" not in out and "also busy, left running: id0" in out, out + err)
+        # priority: a hot topic (deadline today, the user waiting) gets a place first and is never stopped for
+        # one that is not hot; config session_priority orders the rest (a hot topic 11-27 waited 10+ minutes)
+        hotf = hw / "state" / "hot.json"; hotf.parent.mkdir(parents=True, exist_ok=True)
+        hotf.write_text(json.dumps({"work": "2099-01-01T00:00"}), encoding="utf-8")
+        ag(("study", "busy"), ("maintenance", "busy"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session priority: a hot topic starts one over the cap when every place is busy",
+              rc == 0 and "one over the cap" in out and "claude --bg -n work" in out, out + err)
+        hotf.write_text(json.dumps({"beta": "2099-01-01T00:00"}), encoding="utf-8")
+        ag(("study", "busy"), ("beta", "idle"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session priority: an idle hot topic is not stopped to make room for one that is not hot",
+              rc == 3 and "claude stop" not in out and "claude --bg" not in out, out + err)
+        (hw / "managers" / "hotone").mkdir(parents=True, exist_ok=True)
+        (hw / "inbox" / "hotone.md").write_text("- [ ] L0011 | x | pay today\n", encoding="utf-8")
+        hotf.write_text(json.dumps({"hotone": "2099-01-01T00:00"}), encoding="utf-8")
+        ag(("study", "busy"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session priority: while a hot topic waits, another topic does not take the last place",
+              rc == 3 and "kept for hotone" in out and "claude --bg" not in out, out + err)
+        (hw / "inbox" / "hotone.md").write_text("- [x] L0011 | x | pay today\n", encoding="utf-8")
+        hotf.unlink()
+        (hw / "config.json").write_text(json.dumps(dict(json.loads((hw / "config.json").read_text(encoding="utf-8")),
+                                                         session_priority=["maintenance"])), encoding="utf-8")
+        ag(("maintenance", "idle"), ("beta", "idle"))
+        rc, out, err = run([S, "open", "work"], env=envl)
+        check("session priority: over the cap the topic lower in session_priority is stopped first (not the oldest)",
+              rc == 0 and "claude stop id1" in out and "claude stop id0" not in out, out + err)
+        cj = json.loads((hw / "config.json").read_text(encoding="utf-8")); cj.pop("session_priority")
+        (hw / "config.json").write_text(json.dumps(cj), encoding="utf-8")
+        # one tick, several sessions waiting: `claude agents` lags behind (lists a just-stopped session, not a
+        # just-started one), so the tick counts what it started and stopped itself and never goes over the cap
+        (hw / "inbox" / "study.md").write_text("- [x] L0009 | x | done\n", encoding="utf-8")
+        ag(("study", "idle"), ("maintenance", "busy"))
+        for n in ("alpha", "beta", "gamma"):
+            (hw / "managers" / n).mkdir(parents=True, exist_ok=True)
+            (hw / "inbox" / (n + ".md")).write_text("- [ ] L0010 | x | go\n", encoding="utf-8")
+        (hw / "config.json").write_text(json.dumps(dict(tcfg, routing="live", vault=str(vault),
+                                                         wake_limits={"per_day": 50, "min_gap_min": 1})), encoding="utf-8")
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T09:00"], env=envl)
+        check("session cap: one tick with three waiting opens only as many as the cap allows, one CAP line for the rest",
+              out.count("claude --bg -n ") == 1 and out.count("claude stop ") == 1 and out.count("CAP:") == 1
+              and "also waiting for room: gamma" in out, out + err)
+        for n in ("alpha", "beta", "gamma"):
+            (hw / "inbox" / (n + ".md")).write_text("- [x] L0010 | x | go\n", encoding="utf-8")
+        # 11-28: a running idle topic with a line send.py wrote (no push) sat idle for an hour
+        ag(("study", "idle"), ("maintenance", "busy"))
+        ib = hw / "inbox" / "study.md"
+        ib.write_text("- [ ] L0012 | 2026-12-23T08:40 | fix the scan\n", encoding="utf-8")
+        nf = hw / "state" / "nudged.json"
+        if nf.exists():
+            nf.unlink()
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T09:10"], env=envl)
+        check("nudge: a line written a moment ago is left for the session (no push yet)",
+              "nudged study" not in out and "claude --bg" not in out, out + err)
+        old = time.time() - 600
+        os.utime(ib, (old, old))
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T09:12"], env=envl)
+        check("nudge: an idle running topic with an unticked line 10 minutes old gets one push, not a second start",
+              "nudged study (idle, 1 unticked" in out and "claude --bg" not in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T09:14"], env=envl)
+        check("nudge: the same line is not pushed again on the next tick", "nudged study" not in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T10:20"], env=envl)
+        rc2, out2, err2 = run([A, "--tick", "--now", "2026-12-23T12:30"], env=envl)
+        check("nudge: one reminder an hour later, then none for that line",
+              "nudged study" in out and "nudged study" not in out2, out + out2 + err + err2)
+        ag(("study", "busy"))
+        nf.unlink()
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T12:40"], env=envl)
+        check("nudge: a busy topic is not pushed", "nudged study" not in out, out + err)
+        ib.write_text("- [x] L0012 | 2026-12-23T08:40 | fix the scan\n", encoding="utf-8")
+        # 11-28 19:12 -> 11-29 01:0x: four topics waited for a place for hours with requests in their inboxes; the
+        # tick only logged CAP lines and the user found it. The tick tells the entry (L1001).
+        cfg1 = json.loads((hw / "config.json").read_text(encoding="utf-8"))
+        (hw / "config.json").write_text(json.dumps(dict(cfg1, max_sessions=1)), encoding="utf-8")
+        sf = hw / "state" / "stuck.json"
+        gi = hw / "inbox" / "gamma.md"
+        gi.write_text("- [ ] L0013 | 2026-12-23T13:00 | rewrite the essay\n", encoding="utf-8")
+        ag(("entry", "idle"), ("study", "busy"))
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T13:40"], env=envl)
+        check("stuck: a line 40 minutes old is not reported yet", "stuck:" not in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T14:05"], env=envl)
+        check("stuck: a topic kept out by the cap for over an hour is told to the entry once, with the reason",
+              "stuck: 1 topic(s) told to the entry" in out and "gamma is not running" in out
+              and "no place: 1 of 1 places taken" in out and "Running now (1 of 1 places): study (busy)" in out
+              and "gamma" in sf.read_text(encoding="utf-8"), out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T15:30"], env=envl)
+        check("stuck: the same topic is not told again within two hours", "stuck:" not in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T16:10"], env=envl)
+        check("stuck: still stuck two hours later: told again", "stuck: 1 topic(s)" in out, out + err)
+        gi.write_text("- [x] L0013 | 2026-12-23T13:00 | rewrite the essay\n", encoding="utf-8")
+        sf.unlink()
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T19:00"], env=envl)
+        check("stuck: every line ticked: nothing told", "stuck:" not in out, out + err)
+        ib.write_text("- [ ] L0014 | 2026-12-23T17:00 | fix the scan again\n", encoding="utf-8")
+        tr = cdir / "projects" / "p" / "sess-study.jsonl"
+        tr.write_text("{}\n", encoding="utf-8")
+        t0 = datetime.datetime(2026, 12, 23, 17, 30).timestamp()
+        os.utime(tr, (t0, t0))
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T19:00"], env=envl)
+        check("stuck: a running topic with an old line whose transcript has not moved for 90 min is told",
+              "study runs (busy) but has not written for 90 min" in out, out + err)
+        sf.unlink()
+        t1 = datetime.datetime(2026, 12, 23, 18, 50).timestamp()
+        os.utime(tr, (t1, t1))
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T19:00"], env=envl)
+        check("stuck: a running topic that wrote 10 minutes ago is left alone", "stuck:" not in out, out + err)
+        ib.write_text("- [x] L0014 | 2026-12-23T17:00 | fix the scan again\n", encoding="utf-8")
+        tr.unlink()
+        # a check of this computer's own (11-29: Chrome) prints 'key<TAB>text'; the tick tells the entry, once per key
+        (hw / "local").mkdir(exist_ok=True)
+        lc = hw / "local" / "tick_check.py"
+        lc.write_text("print('chrome:tab:Colab\\tChrome tab Colab of study waits on a dialog')\nprint('no tab here')\n",
+                      encoding="utf-8")
+        sf.unlink(missing_ok=True)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T20:00"], env=envl)
+        check("local check: a line local/tick_check.py prints reaches the entry with no inbox line waiting",
+              "stuck: 1 topic(s) told to the entry" in out and "Chrome tab Colab of study waits on a dialog" in out
+              and "no tab here" not in out and "chrome:tab:Colab" in sf.read_text(encoding="utf-8"), out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T20:30"], env=envl)
+        check("local check: the same key is not told again within two hours", "stuck:" not in out, out + err)
+        lc.write_text("import sys\nprint('x:y\\tsomething')\nsys.exit(1)\n", encoding="utf-8")
+        sf.unlink(missing_ok=True)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T21:00"], env=envl)
+        check("local check: a check that prints nothing usable or fails adds nothing and the tick goes on",
+              "stuck:" not in out and rc == 0, out + err)
+        lc.unlink()
+        sf.unlink(missing_ok=True)
+        # The user typed into a topic himself; the entry heard of it only when he asked it, 9 minutes later.
+        # The tick sends the entry what he typed in a topic; what the kit typed there (kit-sent.jsonl) is not sent.
+        def rec(local, text, src="typed", kind="human", uid=None, **kw):
+            ts = datetime.datetime.strptime(local, "%Y-%m-%dT%H:%M").astimezone(datetime.timezone.utc)
+            r = dict({"type": "user", "uuid": uid or "u-" + local + str(src), "promptSource": src, "entrypoint": "cli",
+                      "origin": {"kind": kind}, "timestamp": ts.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                      "message": {"role": "user", "content": text}}, **kw)
+            return json.dumps(r, ensure_ascii=False) + "\n"
+        kit_text = "New work in your inbox (L0042): re-run the scan and report"
+        with open(hw / "state" / "kit-sent.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": "2026-12-23T21:29:00", "name": "study",
+                                 "head": re.sub(r"\s+", "", kit_text)[:200]}) + "\n")
+        pdir = cdir / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(hw / "managers" / "study"))
+        pdir.mkdir(parents=True, exist_ok=True)
+        owt = pdir / "sess-own.jsonl"
+        owt.write_text(rec("2026-12-23T20:00", "old words copied from the earlier conversation")
+                       + rec("2026-12-23T21:30", kit_text)
+                       + rec("2026-12-23T21:31", "bot is in the server now")
+                       + rec("2026-12-23T21:32", "Another Claude session sent a message: hi", src=None, kind="peer", isMeta=True)
+                       + rec("2026-12-23T21:33", "也要回訊息", src="queued")
+                       + rec("2026-12-23T21:34", "Read the brief file", src="sdk", entrypoint="sdk-cli"), encoding="utf-8")
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T21:35"], env=envl)
+        check("owner words: what the user typed in a topic reaches the entry at the next tick (typed and queued)",
+              "owner words: 2 line(s) sent to the entry" in out and "study 12-23 21:31: 「bot is in the server now」" in out
+              and "「也要回訊息」" in out, out + err)
+        check("owner words: a prompt the kit typed there, another session, a scripted run and copied old records are not sent",
+              "re-run the scan" not in out and "Another Claude" not in out and "Read the brief" not in out
+              and "old words" not in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T21:37"], env=envl)
+        check("owner words: nothing new: nothing sent", "owner words" not in out, out + err)
+        with open(owt, "a", encoding="utf-8") as fh:
+            fh.write(rec("2026-12-23T21:38", "and post the result"))
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T21:39"], env=envl)
+        check("owner words: only the line added since the last tick is sent",
+              "owner words: 1 line(s)" in out and "and post the result" in out and "bot is in" not in out, out + err)
+        shutil.rmtree(pdir, ignore_errors=True)
+        # `session.py open NAME WORDS` for a running NAME started nothing and dropped the words
+        ag(("entry", "idle"), ("study", "busy"))
+        rc, out, err = run([S, "open", "study", "Owner 21:4x: the reboot stopped your runs"], env=envl)
+        check("open: words for a topic that is already running are pushed into it, not dropped",
+              rc == 0 and "words pushed into the running study" in out and "--model haiku" in out, out + err)
+        ag(("entry", "idle"))
+        ksf = hw / "state" / "kit-sent.jsonl"
+        n0 = len(ksf.read_text(encoding="utf-8").splitlines())
+        rc, out, err = run([S, "open", "work", "Owner 21:5x: start the essay"], env=envl)
+        ks = ksf.read_text(encoding="utf-8").splitlines()
+        check("open: a prompt the kit types into a session is listed in state/kit-sent.jsonl",
+              len(ks) == n0 + 1 and '"name": "work"' in ks[-1] and '"head": "Youaretheworksession' in ks[-1], out + err + ks[-1])
+        (hw / "config.json").write_text(json.dumps(cfg1), encoding="utf-8")
+        # a resumed or renamed conversation shows under a title of its own: it is still found by its folder,
+        # and a resume names it again
+        agents.write_text(json.dumps([{"pid": 7, "id": "idr", "name": "unrelated-auto-title", "status": "busy",
+                                       "kind": "background", "cwd": str(hw / "managers" / "study"), "startedAt": 1,
+                                       "sessionId": "sess-r"}]), encoding="utf-8")
+        rc, out, err = run([S, "open", "study"], env=envl)
+        check("session names: a session is found by its folder even when its title changed (no second one opened)",
+              rc == 0 and "running: study idr" in out and "claude --bg" not in out, out + err)
+        agents.write_text(json.dumps([{"id": "ids", "name": "some-title", "state": "stopped", "kind": "background",
+                                       "cwd": str(hw / "managers" / "study"), "startedAt": 1, "sessionId": "sess-s"}]),
+                          encoding="utf-8")
+        rc, out, err = run([S, "open", "study"], env=envl)
+        check("session names: resuming a stopped conversation gives it the topic's name again",
+              "--resume sess-s --bg -n study" in out and "resumed study" in out and "claude rm ids" in out, out + err)
+        # a display name in the user's language from routes.md: used for -n (new and resumed) and for push
+        (hw / "routes.md").write_text("# Routes\n\n## Names in the session list\n\n| session | shown as |\n|---|---|\n"
+                                      "| study | 課｜讀書 |\n| entry | 入口 |\n\n## Rules\n- x\n", encoding="utf-8")
+        rc, out, err = run([S, "open", "study"], env=envl)
+        rc2, out2, err2 = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.display('study'), session.display('entry'), session.display('other'))" % str(KIT / "entry")], env=envl)
+        check("session names: the name shown comes from routes.md (resume and push use it; the folder stays the id)",
+              "--resume sess-s --bg -n 課｜讀書" in out and "課｜讀書 入口 other" in out2, out + err + out2 + err2)
+        # a conversation killed by a crash or reboot shows state failed: it is continued, not replaced by a new one
+        ccr = tmp / "resumecc"; (ccr / "projects" / "p").mkdir(parents=True, exist_ok=True)
+        (ccr / "projects" / "p" / "crashed.jsonl").write_text("x" * 6000, encoding="utf-8")
+        (ccr / "projects" / "p" / "nostart.jsonl").write_text("x" * 100, encoding="utf-8")
+        envr = dict(envl, CLAUDE_CONFIG_DIR=str(ccr))
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; "
+                            "rows = [dict(name='study', alive=False, sessionId='old', state='stopped', startedAt=1), "
+                            "dict(name='study', alive=False, sessionId='crashed', state='failed', startedAt=2), "
+                            "dict(name='study', alive=True, sessionId='live', state='busy', startedAt=3)]; "
+                            "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envr)
+        check("session resume: a conversation left failed by a crash or reboot is continued (newest not-alive one)",
+              out.strip() == "crashed", out + err)
+        # a start that failed before saving a transcript ('source session not found' on resume) is skipped
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; "
+                            "rows = [dict(name='study', alive=False, sessionId='old', state='stopped', startedAt=1), "
+                            "dict(name='study', alive=False, sessionId='nostart', state='failed', startedAt=2), "
+                            "dict(name='study', alive=False, sessionId='never', state='failed', startedAt=3)]; "
+                            "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envr)
+        check("session resume: a failed start with no saved transcript is skipped; the older stopped one is continued",
+              out.strip() == "old", out + err)
+        # two stopped conversations: the one that worked last is continued, not the one started last
+        (ccr / "projects" / "p" / "worked.jsonl").write_text("x" * 6000, encoding="utf-8")
+        (ccr / "projects" / "p" / "dup.jsonl").write_text("x" * 6000, encoding="utf-8")
+        os.utime(ccr / "projects" / "p" / "dup.jsonl", (1000000000, 1000000000))
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; "
+                            "rows = [dict(name='study', alive=False, sessionId='worked', state='stopped', startedAt=1), "
+                            "dict(name='study', alive=False, sessionId='dup', state='stopped', startedAt=2)]; "
+                            "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envr)
+        check("session resume: of two stopped conversations the one whose transcript moved last is continued",
+              out.strip() == "worked", out + err)
+        # a row left 'blocked' (waiting for input) when a reboot killed it is the topic's conversation too (12-01 contest)
+        (ccr / "projects" / "p" / "blockedt.jsonl").write_text("x" * 6000, encoding="utf-8")
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; "
+                            "rows = [dict(name='study', alive=False, sessionId='dup', state='stopped', startedAt=1), "
+                            "dict(name='study', alive=False, sessionId='blockedt', state='blocked', startedAt=2), "
+                            "dict(name='study', alive=False, sessionId='blocked0', state='blocked', startedAt=3)]; "
+                            "print(session.resumable('study', rows)['sessionId'])" % str(KIT / "entry")], env=envr)
+        check("session resume: a dead row left 'blocked' by a reboot is continued (one with no transcript is skipped)",
+              out.strip() == "blockedt", out + err)
+        # the session list keeps one row per topic: dead rows beside a live or later one are removed (12-01: two
+        # rows of one topic, a dead blocked one beside the live one, and two '入口' rows)
+        agents.write_text(json.dumps([
+            {"id": "c_dead", "name": "study", "state": "blocked", "kind": "background", "cwd": str(hw / "managers" / "study"),
+             "startedAt": 1, "sessionId": "blockedt"},
+            {"pid": 9, "id": "c_live", "name": "study", "status": "busy", "state": "working", "kind": "background",
+             "cwd": str(hw / "managers" / "study"), "startedAt": 2, "sessionId": "c-live"},
+            {"id": "e_old", "name": "入口", "state": "stopped", "kind": "background", "cwd": str(hw / "entry"),
+             "startedAt": 3, "sessionId": "dup"},
+            {"id": "e_new", "name": "入口", "state": "done", "kind": "background", "cwd": str(hw / "entry"),
+             "startedAt": 4, "sessionId": "worked"},
+            {"id": "w_only", "name": "work", "state": "blocked", "kind": "background", "cwd": str(hw / "managers" / "work"),
+             "startedAt": 5, "sessionId": "nostart"}]), encoding="utf-8")
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; "
+                            "print('\\n'.join(session.prune())); "
+                            "left = [r for r in session.rows_all() if r['id'] not in ('c_dead', 'e_old')]; "
+                            "print('LEFT', sorted(r['id'] for r in left), len(left) == len({r['name'] for r in left}))"
+                            % str(KIT / "entry")], env=envr)
+        check("session list: the tick's prune removes a dead blocked row beside a live one and the older of two dead rows; "
+              "a topic's only row stays; one row per name is left",
+              "claude rm c_dead" in out and "claude rm e_old" in out and "claude rm c_live" not in out
+              and "claude rm e_new" not in out and "claude rm w_only" not in out
+              and "LEFT ['c_live', 'e_new', 'w_only'] True" in out, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-12-23T22:00"], env=envr)
+        check("session list: the alarm tick runs the prune", "OLD ROW: study c_dead" in out and "claude rm c_dead" in out, out + err)
+        # a fresh start removes the topic's dead rows at once (the new row is listed only seconds later)
+        agents.write_text(json.dumps([
+            {"id": "s_dead", "name": "study", "state": "blocked", "kind": "background", "cwd": str(hw / "managers" / "study"),
+             "startedAt": 1, "sessionId": "nostart"}]), encoding="utf-8")
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.open_session('study', fresh=True))"
+                            % str(KIT / "entry")], env=envr)
+        check("session list: a fresh start removes the topic's dead row from the list",
+              "claude --bg" in out and "claude rm s_dead" in out, out + err)
+        # sessions on two accounts (the entry on the home account, topics wherever there is room): each account's background
+        # service lists, stops, removes and messages only its own sessions, so every row carries its account
+        import hashlib
+        ccp = tmp / "poolcc"
+        ccp.mkdir(exist_ok=True)
+        (ccp / ".credentials.json").write_text("{}", encoding="utf-8")
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(ccp / "projects"), str(ccr / "projects")], capture_output=True)
+        else:
+            os.symlink(str(ccr / "projects"), str(ccp / "projects"))
+        ccq = tmp / "lonecc"  # logged in, but its own projects folder: a resume there would not find the conversation
+        (ccq / "projects").mkdir(parents=True, exist_ok=True)
+        (ccq / ".credentials.json").write_text("{}", encoding="utf-8")
+        acfg = json.loads((hw / "config.json").read_text(encoding="utf-8"))
+
+        def usage(cc, pct):
+            f = hw / "state" / ("usage_" + hashlib.md5(str(Path(cc)).encode("utf-8")).hexdigest()[:8] + ".json")
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"t": time.time() + 3600, "data": {"seven_day": {"utilization": pct}}}), encoding="utf-8")
+        (hw / "config.json").write_text(json.dumps(dict(acfg, session_account={
+            "config_dir": [str(ccq), str(ccp)], "max_used": 90, "home": ["entry"], "home_max_used": 90})), encoding="utf-8")
+        usage(ccr, 50)
+        usage(ccp, 10)
+        agents.write_text("[]", encoding="utf-8")
+        imp = "import sys; sys.path.insert(0, %r); import session; " % str(KIT / "entry")
+        rc, out, err = run(["-c", imp + "print(session.accounts()); print(session.open_session('study'))"], env=envr)
+        check("accounts: a topic starts on the other account while it has room; an account without the shared "
+              "projects folder is not used",
+              "lonecc" not in (out.splitlines() or [""])[0] and "poolcc" in (out.splitlines() or [""])[0]
+              and "[account poolcc]" in out and "on poolcc" in out, out + err)
+        rc, out, err = run(["-c", imp + "print(session.open_session('entry'))"], env=envr)
+        check("accounts: the entry always starts on the home account", "claude --bg" in out and "[account" not in out, out + err)
+        (hw / "config.json").write_text(json.dumps(dict(acfg, session_account={
+            "config_dir": [str(ccq), str(ccp)], "max_used": 90, "home": ["entry", "course-*"], "home_max_used": 90})), encoding="utf-8")
+        (hw / "managers" / "course-math").mkdir(parents=True, exist_ok=True)
+        rc, out, err = run(["-c", imp + "print(session.open_session('course-math'))"], env=envr)
+        check("accounts: a pattern in 'home' (course-*) keeps every topic it matches on the home account",
+              "claude --bg" in out and "[account" not in out, out + err)
+        rc, out, err = run(["-c", imp + "print(session.open_session('study'))"], env=envr)
+        check("accounts: a topic the pattern does not match still goes to the other account", "on poolcc" in out, out + err)
+        # Claude in Chrome on by default at home (its .claude.json) and the topic may use it: a start on the other account
+        # passes --chrome, since that account's own .claude.json never turned it on
+        (hw / "config.json").write_text(json.dumps(dict(acfg, allowed_tools={"topic": "Read,mcp__claude-in-chrome",
+            "entry": "Read,mcp__claude-in-chrome"}, session_account={"config_dir": [str(ccq), str(ccp)], "max_used": 90,
+            "home": ["entry"], "home_max_used": 90})), encoding="utf-8")
+        (ccr / ".claude.json").write_text(json.dumps({"claudeInChromeDefaultEnabled": True}), encoding="utf-8")
+        rc, out, err = run(["-c", imp + "print(session.open_session('study')); print(session.open_session('entry'))"], env=envr)
+        lines = [x for x in out.splitlines() if "claude --bg" in x]
+        check("accounts: Chrome on by default at home -> a topic started on the other account gets --chrome; the entry "
+              "at home does not need it", len(lines) == 2 and "--chrome" in lines[0] and "[account poolcc]" in lines[0]
+              and "--chrome" not in lines[1], out + err)
+        (ccp / ".claude.json").write_text(json.dumps({"claudeInChromeDefaultEnabled": True}), encoding="utf-8")
+        rc, out, err = run(["-c", imp + "print(session.open_session('study'))"], env=envr)
+        check("accounts: the other account has Chrome on itself -> no extra flag", "on poolcc" in out and "--chrome" not in out,
+              out + err)
+        (ccr / ".claude.json").unlink()
+        (ccp / ".claude.json").unlink()
+        (hw / "config.json").write_text(json.dumps(dict(acfg, session_account={
+            "config_dir": [str(ccq), str(ccp)], "max_used": 90, "home": ["entry"], "home_max_used": 90})), encoding="utf-8")
+        usage(ccp, 95)
+        rc, out, err = run(["-c", imp + "print(session.open_session('study'))"], env=envr)
+        check("accounts: the other account past max_used -> the topic starts at home",
+              "claude --bg" in out and "[account" not in out, out + err)
+        usage(ccr, 92)
+        rc, out, err = run(["-c", imp + "print(session.open_session('study')); print(session.open_session('entry'))"], env=envr)
+        check("accounts: both past their limit -> the topic waits (home keeps its rest for the entry); the entry starts",
+              "CAP: every account is at its limit" in out and out.count("claude --bg") == 1 and out.splitlines()[-1] == "0",
+              out + err)
+        usage(ccr, 50)
+        usage(ccp, 10)
+        # an idle topic on home gets work while the other account has room: it moves (stop on home, resume there)
+        agents.write_text(json.dumps([
+            {"pid": 7, "id": "s_home", "name": "study", "status": "idle", "state": "idle", "kind": "background",
+             "cwd": str(hw / "managers" / "study"), "startedAt": 1, "sessionId": "worked", "account": ""},
+            {"pid": 8, "id": "x_pool", "name": "work", "status": "idle", "state": "idle", "kind": "background",
+             "cwd": str(hw / "managers" / "work"), "startedAt": 2, "sessionId": "dup", "account": str(ccp)},
+            {"id": "x_old", "name": "work", "state": "stopped", "kind": "background",
+             "cwd": str(hw / "managers" / "work"), "startedAt": 1, "sessionId": "nostart", "account": str(ccp)}]),
+            encoding="utf-8")
+        rc, out, err = run(["-c", imp + "print(session.deliver('study', 'move test', 'ALARM'))"], env=envr)
+        check("accounts: an idle topic on the wrong account moves when work arrives: stop there, resume on the "
+              "other account with the work as its message",
+              "moving study from home to poolcc" in out and "claude stop s_home" in out and "[account" not in
+              ([l for l in out.splitlines() if "claude stop s_home" in l] or ["[account"])[0]
+              and "--resume worked --bg" in out and "moved from home" in out
+              and ([l for l in out.splitlines() if "--resume worked" in l] or [""])[0].endswith("[account poolcc]")
+              and "claude rm s_home" in out and out.strip().endswith("opened"), out + err)
+        rc, out, err = run(["-c", imp + "print(session.push('work', 'hi')); print('\\n'.join(session.prune()))"], env=envr)
+        check("accounts: the courier and the prune run on the row's account",
+              any("claude -p --model haiku" in l and l.endswith("[account poolcc]") for l in out.splitlines())
+              and any("claude rm x_old" in l and l.endswith("[account poolcc]") for l in out.splitlines()), out + err)
+        # session.py run by a worker that another script put on the other account (no SBK_HOME_CONFIG_DIR):
+        # home comes from session_account.home_dir, so the entry is still started at home
+        (hw / "config.json").write_text(json.dumps(dict(acfg, session_account={
+            "config_dir": [str(ccp)], "home_dir": str(ccr), "home": ["entry"]})), encoding="utf-8")
+        agents.write_text("[]", encoding="utf-8")
+        rc, out, err = run(["-c", imp + "print(session.open_session('entry'))"], env=dict(envr, CLAUDE_CONFIG_DIR=str(ccp)))
+        check("accounts: session.py inside a run on the other account still starts the entry at home (home_dir)",
+              "claude --bg" in out and "[account" not in out, out + err)
+        rc, out, err = run(["-c", imp + "print(session.intro('work'))"], env=envr)
+        check("accounts: the start message tells a topic how to reach the entry from another account",
+              "push entry" in out, out + err)
+        (hw / "config.json").write_text(json.dumps(acfg), encoding="utf-8")
+        for f in (hw / "state").glob("usage_*.json"):
+            f.unlink()
+        (hw / "routes.md").unlink()
+        # start line: <SBK_HOME>/local/start_line.py's first printed line is added to every start message
+        (hw / "local").mkdir(exist_ok=True)
+        (hw / "local" / "start_line.py").write_text("print('Channels: ToolX OUT until 12-01 12:00')\nprint('line-two')\n",
+                                                   encoding="utf-8")
+        intro_cmd = ["-c", "import sys; sys.path.insert(0, %r); import session; print(session.intro('study'))" % str(KIT / "entry")]
+        rc, out, err = run(intro_cmd, env=envl)
+        check("start line: the first line local/start_line.py prints is in the start message",
+              "Channels: ToolX OUT until 12-01 12:00" in out and "line-two" not in out, out + err)
+        (hw / "local" / "start_line.py").write_text("import sys\nprint('broken')\nsys.exit(3)\n", encoding="utf-8")
+        rc, out, err = run(intro_cmd, env=envl)
+        check("start line: a start_line.py that fails adds nothing", rc == 0 and "broken" not in out, out + err)
+        (hw / "local" / "start_line.py").unlink()
+        # a failed courier says why (84 bare 'push failed for entry' lines while the account was at its weekly limit)
+        lim = "\n".join([json.dumps({"type": "system", "subtype": "init"}),
+                         json.dumps({"type": "assistant", "message": {"content": [
+                             {"type": "text", "text": "You've hit your weekly limit · resets 8am (Asia/Taipei)"}]}}),
+                         json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                                     "result": "You've hit your weekly limit · resets 8am (Asia/Taipei)"}), "not json"])
+        noresult = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "ERROR: no\nsession"}]}})
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.push_reason(%r)); "
+                            "print(session.push_reason(%r)); print(repr(session.push_reason('')))"
+                            % (str(KIT / "entry"), lim, noresult)], env=envl)
+        check("courier: a failed push names the run's own reason (result text, else its last words), one line",
+              out.splitlines()[:3] == ["You've hit your weekly limit · resets 8am (Asia/Taipei)", "ERROR: no session", "''"],
+              out + err)
+        # names: an existing conversation with an auto title is renamed in its state.json (no rename command exists)
+        (hw / "routes.md").write_text("## Names in the session list\n\n| session | shown as |\n|---|---|\n| study | 課｜讀書 |\n",
+                                      encoding="utf-8")
+        agents.write_text(json.dumps([{"pid": 7, "id": "idq", "name": "auto-title-x", "status": "idle", "kind": "background",
+                                       "cwd": str(hw / "managers" / "study"), "startedAt": 1, "sessionId": "sess-q"}]),
+                          encoding="utf-8")
+        (cdir / "jobs" / "idq").mkdir(parents=True, exist_ok=True)
+        (cdir / "jobs" / "idq" / "state.json").write_text(json.dumps(
+            {"name": "auto-title-x", "nameSource": "auto", "respawnFlags": "['--permission-mode', 'dontAsk']", "x": 1}),
+            encoding="utf-8")
+        rc, out, err = run([S, "names"], env=envw)
+        stj = json.loads((cdir / "jobs" / "idq" / "state.json").read_text(encoding="utf-8"))
+        check("session names: `names` renames a conversation in place (name, nameSource, -n for a respawn; the rest kept)",
+              stj["name"] == "課｜讀書" and stj["nameSource"] == "user" and "'-n', '課｜讀書'" in stj["respawnFlags"]
+              and stj["x"] == 1 and "auto-title-x -> 課｜讀書" in out and "claude rm" not in out, out + err + json.dumps(stj, ensure_ascii=False))
+        (hw / "routes.md").unlink()
+        agents.write_text(json.dumps([{"id": "ido", "name": "課｜讀書", "state": "stopped", "kind": "background",
+                                       "cwd": str(hw / "managers" / "study"), "startedAt": 1, "sessionId": "sess-o"},
+                                      {"pid": 8, "id": "idn", "name": "課｜讀書", "status": "idle", "kind": "background",
+                                       "cwd": str(hw / "managers" / "study"), "startedAt": 2, "sessionId": "sess-n"}]),
+                          encoding="utf-8")
+        (hw / "routes.md").write_text("## Names in the session list\n\n| session | shown as |\n|---|---|\n| study | 課｜讀書 |\n",
+                                      encoding="utf-8")
+        rc, out, err = run([S, "names"], env=envl)
+        check("session names: `names` leaves one row per topic (an older stopped row is removed, the running one kept)",
+              "claude rm ido" in out and "claude rm idn" not in out, out + err)
+        # the cloud list (the Claude app's sidebar, claude.ai/code): rename and rm change only the local list, so
+        # the kit renames the kept row there and archives the other rows of the same topic (2026-11-26)
+        for jid, b, cw in (("idn", "cse_keep", hw / "managers" / "study"), ("ido", "cse_old", hw / "managers" / "study"),
+                           ("idx", "cse_mine", tmp)):
+            (cdir / "jobs" / jid).mkdir(parents=True, exist_ok=True)
+            (cdir / "jobs" / jid / "state.json").write_text(json.dumps({"bridgeSessionId": b, "cwd": str(cw)}), encoding="utf-8")
+        cj = tmp / "cloud.json"
+        cj.write_text(json.dumps([
+            {"id": "cse_keep", "status": "active", "title": "auto-title", "connection_status": "connected", "environment_kind": "bridge"},
+            {"id": "cse_old", "status": "active", "title": "課｜讀書", "connection_status": "disconnected", "environment_kind": "bridge"},
+            {"id": "cse_gone", "status": "active", "title": "課｜讀書", "connection_status": "disconnected", "environment_kind": "bridge"},
+            {"id": "cse_live2", "status": "active", "title": "課｜讀書", "connection_status": "connected", "environment_kind": "bridge"},
+            {"id": "cse_mine", "status": "active", "title": "my own work", "connection_status": "disconnected", "environment_kind": "bridge"},
+            {"id": "cse_arch", "status": "archived", "title": "study", "connection_status": "disconnected", "environment_kind": "bridge"},
+        ], ensure_ascii=False), encoding="utf-8")
+        rc, out, err = run([S, "cloud"], env=dict(envw, SBK_CLOUD_JSON=str(cj)))
+        calls = json.loads(Path(str(cj) + ".calls").read_text(encoding="utf-8"))
+        check("cloud list: the kept row gets the topic's name, older rows of the topic are archived (one left by rm found by "
+              "its title), a connected row, the user's own rows and archived rows are not touched",
+              ["PUT", "/v1/code/sessions/cse_keep", {"title": "課｜讀書"}] in calls
+              and ["POST", "/v1/code/sessions/cse_old/archive", {}] in calls
+              and ["POST", "/v1/code/sessions/cse_gone/archive", {}] in calls
+              and not any("cse_live2" in c[1] or "cse_mine" in c[1] or "cse_arch" in c[1] for c in calls) and len(calls) == 3,
+              out + err + json.dumps(calls, ensure_ascii=False))
+        cj.write_text(json.dumps([
+            {"id": "cse_keep", "status": "archived", "title": "課｜讀書", "connection_status": "disconnected", "environment_kind": "bridge"},
+            {"id": "cse_arch", "status": "archived", "title": "study", "connection_status": "disconnected", "environment_kind": "bridge"},
+        ], ensure_ascii=False), encoding="utf-8")
+        rc, out, err = run([S, "cloud"], env=dict(envw, SBK_CLOUD_JSON=str(cj)))
+        calls = json.loads(Path(str(cj) + ".calls").read_text(encoding="utf-8"))
+        check("cloud list: a topic whose only row was archived (`claude stop` does that) gets it back; other archived rows stay",
+              calls == [["POST", "/v1/code/sessions/cse_keep/unarchive", {}]], out + err + json.dumps(calls, ensure_ascii=False))
+        # models: a table change reaches conversations that already exist (2026-11-26: they kept their start flags)
+        mcfg = json.loads((hw / "config.json").read_text(encoding="utf-8"))
+        (hw / "config.json").write_text(json.dumps(dict(mcfg, session_models={"topic": {"model": "sonnet", "effort": "medium"},
+                                                                               "study": {"model": "fable", "effort": "high"}})),
+                                        encoding="utf-8")
+        for n in ("study", "alpha", "beta"):
+            (hw / "managers" / n).mkdir(parents=True, exist_ok=True)
+            (hw / "inbox" / (n + ".md")).write_text("- [x] L0010 | x | go\n", encoding="utf-8")
+        agents.write_text(json.dumps([
+            {"id": "ms1", "name": "study", "state": "stopped", "kind": "background", "cwd": str(hw / "managers" / "study"),
+             "startedAt": 1, "sessionId": "sess-m1"},
+            {"pid": 9, "id": "ma1", "name": "alpha", "status": "idle", "kind": "background", "cwd": str(hw / "managers" / "alpha"),
+             "startedAt": 1, "sessionId": "sess-a1"},
+            {"pid": 10, "id": "mb1", "name": "beta", "status": "busy", "kind": "background", "cwd": str(hw / "managers" / "beta"),
+             "startedAt": 1, "sessionId": "sess-b1"}]), encoding="utf-8")
+        for jid in ("ms1", "ma1", "mb1"):
+            (cdir / "jobs" / jid).mkdir(parents=True, exist_ok=True)
+            (cdir / "jobs" / jid / "state.json").write_text(json.dumps(
+                {"respawnFlags": ["-n", "x", "--model", "opus", "--add-dir", "v"], "y": 2}), encoding="utf-8")
+        rc, out, err = run([S, "models", "--dry-run"], env=envl)
+        check("session models: dry run lists each topic (stopped: new flags; idle: stopped; busy: later) and changes nothing",
+              "study" in out and "opus/default -> fable/high" in out and "claude stop ma1" not in out
+              and "busy, changes at its next resume" in out
+              and json.loads((cdir / "jobs" / "ms1" / "state.json").read_text(encoding="utf-8"))["respawnFlags"][3] == "opus",
+              out + err)
+        rc, out, err = run([S, "models"], env=envl)
+        check("session models: an idle topic whose model differs is stopped (it resumes with model_args); a busy one is not",
+              "claude stop ma1" in out and "claude stop mb1" not in out, out + err)
+        agents.write_text(json.dumps([
+            {"id": "ms1", "name": "study", "state": "stopped", "kind": "background", "cwd": str(hw / "managers" / "study"),
+             "startedAt": 1, "sessionId": "sess-m1"},
+            {"id": "mp1", "name": "alpha", "state": "stopped", "kind": "background", "cwd": str(hw / "managers" / "alpha"),
+             "startedAt": 1, "sessionId": "sess-p1", "account": str(ccp)}]), encoding="utf-8")
+        (ccp / "jobs" / "mp1").mkdir(parents=True, exist_ok=True)
+        (ccp / "jobs" / "mp1" / "state.json").write_text(json.dumps(
+            {"respawnFlags": ["-n", "x", "--model", "opus"]}), encoding="utf-8")
+        rc, out, err = run([S, "models"], env=envw)
+        stm = json.loads((cdir / "jobs" / "ms1" / "state.json").read_text(encoding="utf-8"))
+        stp = json.loads((ccp / "jobs" / "mp1" / "state.json").read_text(encoding="utf-8"))
+        rc2, out2, err2 = run([S, "models"], env=envw)
+        check("session models: a stopped topic's respawn flags get the new model and effort, the rest kept; a second run "
+              "finds nothing to change",
+              stm["respawnFlags"] == ["-n", "x", "--add-dir", "v", "--model", "fable", "--effort", "high"] and stm["y"] == 2
+              and "fable/high (as set)" in out2, out + err + out2 + json.dumps(stm))
+        check("session models: a topic on a second account gets its flags rewritten in that account's jobs folder "
+              "(2026-12-02: pool topics kept their old model)",
+              stp["respawnFlags"] == ["-n", "x", "--model", "sonnet", "--effort", "medium"], out + err + json.dumps(stp))
+        (hw / "config.json").write_text(json.dumps(mcfg), encoding="utf-8")
+        # retire: a topic whose end date passed and with nothing left leaves the list; the others stay, with the reason
+        saved_routes = (hw / "routes.md").read_text(encoding="utf-8") if (hw / "routes.md").exists() else None
+        saved_alarms = (hw / "alarms.md").read_text(encoding="utf-8")
+        (hw / "routes.md").write_text("# Routes\n\n| keywords | session | task.md | notes |\n|---|---|---|---|\n"
+                                      "| kit | maintenance | m | fixed |\n| a | omega | s | x |\n| b | alpha | a | x |\n"
+                                      "| c | beta | b | x |\n| d | gamma | g | x |\n\n"
+                                      "## When a topic ends\n\n| session | ends |\n|---|---|\n| omega | 2026-12-01 |\n"
+                                      "| alpha | 2026-12-01 |\n| beta | 2027-02-01 |\n\n## Rules\n- x\n", encoding="utf-8")
+        (hw / "alarms.md").write_text(saved_alarms.rstrip("\n") + "\n| Z91 | once 2026-12-20 09:00 | alpha | later |\n", encoding="utf-8")
+        for n in ("omega", "alpha", "beta", "gamma"):
+            (hw / "managers" / n).mkdir(parents=True, exist_ok=True)
+            (hw / "inbox" / (n + ".md")).write_text("- [x] L0010 | x | go\n", encoding="utf-8")
+        agents.write_text(json.dumps([
+            {"id": "rs1", "name": "omega", "state": "stopped", "kind": "background", "cwd": str(hw / "managers" / "omega"),
+             "startedAt": 1, "sessionId": "sess-rs1"}]), encoding="utf-8")
+        led_r = hw / "ledger.md"
+        saved_led_r = led_r.read_text(encoding="utf-8") if led_r.exists() else None
+        led_r.write_text((saved_led_r or "# Ledger\n\n") + "- L0777 | open | 2026-12-01T08:00:00 | the entry's own item | ev: \n"
+                         "- L0778 | dispatched:beta | 2026-12-01T08:00:00 | beta work | ev: \n", encoding="utf-8")
+        rc, out, err = run([S, "retire", "--dry-run", "--now", "2026-12-10T09:00"], env=envl)
+        check("session retire: dry run retires only the topic past its end with nothing left; the others say why they stay",
+              "omega            retired" in out and "alarm Z91" in out and "beta             kept: ends 2027-02-01" in out
+              and "gamma            kept: no end date" in out and "maintenance" not in out and "---" not in out
+              and "claude rm" not in out, out + err)
+        check("session retire: an open item the entry still holds keeps no topic; an item dispatched to a topic keeps that one",
+              "omega            retired" in out and "L0777" not in out and "open tracker items L0778" in out, out + err)
+        rc, out, err = run([S, "retire", "--now", "2026-12-10T09:00"], env=envw)
+        rt = (hw / "routes.md").read_text(encoding="utf-8")
+        check("session retire: the topic's rows leave the list (claude rm), its routes.md row moves to Retired, the folder stays",
+              "| a | omega | s | x |\n" not in rt.split("## When")[0] and "## Retired" in rt
+              and "| a | omega | s | x | (retired 2026-12-10)" in rt and (hw / "managers" / "omega").is_dir(), out + err + rt)
+        if saved_led_r is None:
+            led_r.unlink()
+        else:
+            led_r.write_text(saved_led_r, encoding="utf-8")
+        if saved_routes is None:
+            (hw / "routes.md").unlink()
+        else:
+            (hw / "routes.md").write_text(saved_routes, encoding="utf-8")
+        (hw / "alarms.md").write_text(saved_alarms, encoding="utf-8")
+        hsrc = (KIT / "entry" / "handover.py").read_text(encoding="utf-8")
+        asrc = (KIT / "entry" / "alarm.py").read_text(encoding="utf-8")
+        ssrc = (KIT / "entry" / "session.py").read_text(encoding="utf-8")
+        check("cloud list: a renewal and a resume archive the old cloud row before `claude rm`; every live tick tidies the list",
+              hsrc.index("session.archive_cloud(old[\"id\"]") < hsrc.index('session.run_claude(["rm", old["id"]]')
+              and ssrc.index('archive_cloud(old["id"]') < ssrc.index('run_claude(["rm", old["id"]]')
+              and "session.cloud_tidy(quiet=True)" in asrc, "")
+        (hw / "routes.md").unlink()
         ag(("study", "idle"))
         agents_other = json.loads(agents.read_text(encoding="utf-8"))
         agents_other[0]["cwd"] = str(tmp)
@@ -1268,6 +2593,20 @@ def main():
         rc, out, err = run([S, "deliver", "study", "outline essay"], env=envw)
         check("routing inbox (fallback): the line waits in the inbox and says which session to open",
               "inbox only (open study" in out and "outline essay" in (hw / "inbox" / "study.md").read_text(encoding="utf-8"), out + err)
+        led = hw / "ledger.md"
+        before = led.read_text(encoding="utf-8") if led.exists() else ""
+        rc, out, err = run([S, "deliver", "study", "fact: the library closes at 18:00 this week", "--ledger", "ALARM"], env=envw)
+        after = led.read_text(encoding="utf-8") if led.exists() else ""
+        check("deliver --ledger ALARM: a note reaches the inbox and makes no tracker item",
+              "library closes" in (hw / "inbox" / "study.md").read_text(encoding="utf-8") and "outline essay" in after and "library closes" not in after
+              and before == after, out + err + after[-400:])
+        rc, out, err = run([KIT / "entry" / "send.py", "study", "write the intro; done when 300 words"], env=envw)
+        lid_i = out.split()[0]
+        n_before = led.read_text(encoding="utf-8").count("\n- L")
+        rc, out, err = run([S, "deliver", "study", "new work in your inbox: " + lid_i], env=envw)
+        n_after = led.read_text(encoding="utf-8").count("\n- L")
+        check("deliver 'new work in your inbox: L0003' without --ledger points at that item: no second tracker item, still delivered",
+              lid_i.startswith("L") and n_before == n_after and "already in the inbox" not in out, out + err)
         # hand-over of long background conversations (handover.py), dry run
         HO = KIT / "entry" / "handover.py"
 
@@ -1278,9 +2617,72 @@ def main():
         ag(("study", "idle"), ("work", "idle"))
         jl(cdir / "projects" / "p" / "sess-study.jsonl", [user("plan my week, exams first"), usage(160000)])
         jl(cdir / "projects" / "p" / "sess-work.jsonl", [user("hi"), usage(40000)])
+        hdue = hw / "state" / "handover_due.json"
+        t0 = time.time()
         rc, out, err = run([HO, "check"], env=envl)
-        check("handover: above 150k and idle -> handed over; under it -> left alone",
-              "RENEWED (dry run): study" in out and "work 40k (under 150k)" in out, out + err)
+        check("handover: above 150k and idle -> asked and flagged for the tick, returns at once; under it -> left alone",
+              "ASKED: study" in out and "work 40k (under 150k)" in out and "study" in json.loads(hdue.read_text(encoding="utf-8"))
+              and "work" not in json.loads(hdue.read_text(encoding="utf-8")) and time.time() - t0 < 20, out + err)
+        # L0928: 3+ long sessions at the daily check froze the tick 21:31-22:07 (run() waited 15 min each)
+        ag(("study", "idle"), ("work", "idle"), ("art", "idle"))
+        for n in ("work", "art"):
+            jl(cdir / "projects" / "p" / ("sess-%s.jsonl" % n), [user("hi"), usage(170000)])
+        rc, out, err = run([HO, "check"], env=envl)
+        fl = json.loads(hdue.read_text(encoding="utf-8"))
+        check("handover L0928: the daily check asks every long session and waits for none (already-asked one not asked twice)",
+              "already asked" in out and "ASKED: work" in out and "ASKED: art" in out and set(fl) >= {"study", "work", "art"}, out + err)
+        for n in ("study", "work", "art"):
+            (hw / "managers" / n).mkdir(parents=True, exist_ok=True)
+            tk = hw / "managers" / n / "task.md"
+            tk.write_text("# Now\n", encoding="utf-8")
+            os.utime(tk, (fl[n]["ts"] + 30, fl[n]["ts"] + 30))
+        hcfg = json.loads((hw / "config.json").read_text(encoding="utf-8"))
+        (hw / "config.json").write_text(json.dumps(dict(hcfg, handover_quiet_min=0)), encoding="utf-8")
+        outs, left = [], ["study", "work", "art"]
+        for _ in range(3):  # a replaced conversation leaves the list (a fresh, short one takes its place)
+            rc, out, err = run([HO, "due"], env=envl)
+            outs.append(out + err)
+            left = [n for n in left if "RENEWED (dry run): " + n not in out]
+            ag(*[(n, "idle") for n in left])
+        check("handover L0928: the tick replaces one written hand-over per tick, the others on the next ticks, until none is left",
+              [o.count("RENEWED (dry run)") for o in outs] == [1, 1, 1] and outs[0].count("replaced on the next tick") == 2
+              and not left and not hdue.exists(), " | ".join(outs))
+        # L1065: a hand-over rewrite kept an open item only inside a file name and an old Closed line (12-01 09:43)
+        dd = hw / "managers" / "drop"
+        dd.mkdir(parents=True, exist_ok=True)
+        (dd / "task.md").write_text(
+            "# drop - task.md\n\n## Now\n- A528 invites (table D:/x/_daily/L9001-team-table.md)\n"
+            "- Goal (L9002, entry): keep the notes\n- [x] L9003 finished part\n- 5. yue (L9006/L9007) both carried\n"
+            "- [ ] L9008a Moodle re-read 12-02\n\n## Closed\n- 2026-11-29: L9001 table citation fixed; L9004 old line\n",
+            encoding="utf-8")
+        saved_led_d = led.read_text(encoding="utf-8")
+        led.write_text(saved_led_d.rstrip("\n") + "\n" + "".join(
+            "- L900%d | dispatched:drop | 2026-12-01T09:00:00 | item %d of drop | ev: \n" % (k, k) for k in range(1, 9)),
+            encoding="utf-8")
+        rc, out, err = run([HO, "dropped", "drop"], env=envl)
+        gone = sorted(set(re.findall(r"drop (L\d{4})", out)))
+        check("handover L1065: an open item kept only in a file name, on a done line, under Closed or nowhere is "
+              "found; 'Goal (L9002,', '(L9006/L9007)' and 'L9008a' count as carried",
+              gone == ["L9001", "L9003", "L9004", "L9005"], out + err)
+        ag(("drop", "idle"))
+        jl(cdir / "projects" / "p" / "sess-drop.jsonl", [user("hi"), usage(170000)])
+        rc, out, err = run([HO, "check"], env=envl)
+        fl = json.loads(hdue.read_text(encoding="utf-8"))
+        os.utime(dd / "task.md", (fl["drop"]["ts"] + 30, fl["drop"]["ts"] + 30))
+        (hw / "config.json").write_text(json.dumps(dict(hcfg, handover_quiet_min=0)), encoding="utf-8")
+        rc, out, err = run([HO, "due"], env=envl)
+        dib = (hw / "inbox" / "drop.md").read_text(encoding="utf-8") if (hw / "inbox" / "drop.md").exists() else ""
+        check("handover L1065: at the replacement each left-out open item becomes an unticked inbox line of that "
+              "topic and the result names them; the carried ones do not",
+              "RENEWED (dry run): drop" in out and "put back in its inbox: L9001 L9003 L9004 L9005" in out
+              and all("- [ ] L900%d |" % k in dib for k in (1, 3, 4, 5))
+              and not any("- [ ] L900%d |" % k in dib for k in (2, 6, 7, 8)), out + err + dib)
+        hsrc2 = (KIT / "entry" / "handover.py").read_text(encoding="utf-8")
+        rsrc2 = (KIT / "hooks" / "requests_reinject.py").read_text(encoding="utf-8")
+        check("handover L1065: the request and both hook notices include HANDOVER_KEEP",
+              "+ HANDOVER_KEEP +" in hsrc2 and rsrc2.count("HANDOVER_KEEP") == 3, "")
+        led.write_text(saved_led_d, encoding="utf-8")
+        (hw / "config.json").write_text(json.dumps(hcfg), encoding="utf-8")
         ag(("study", "busy"))
         rc, out, err = run([HO, "check"], env=envl)
         check("handover: a busy session is not interrupted (BUSY, retried later)", "BUSY: study" in out, out + err)
@@ -1308,9 +2710,499 @@ def main():
               "hand over" in out and "continue" in out and "task.md" in out, out)
         rc, out, _ = run([H / "requests_reinject.py"], evh, envw)
         check("hook requests_reinject: the hand-over notice comes once per 50k", out.strip() == "", out)
+        jl(tt, [user("keep the budget under 200"), usage(240000)])
+        rc, out, _ = run([H / "requests_reinject.py"], evh, envw)
+        check("hook requests_reinject: 90k further on, the notice still in the conversation is not sent again (L1077 D3)",
+              out.strip() == "", out)
+        run([H / "requests_reinject.py"], {"session_id": "w1", "hook_event_name": "SessionStart", "source": "compact",
+                                           "transcript_path": str(tt)}, envw)
+        rc, out, _ = run([H / "requests_reinject.py"], evh, envw)
+        check("hook requests_reinject: after compaction the notice comes once more", "hand over" in out, out)
         jl(tt, [user("hi"), usage(20000)])
         rc, out, _ = run([H / "requests_reinject.py"], dict(evh, session_id="w2"), envw)
         check("hook requests_reinject: quiet below the threshold", out.strip() == "", out)
+        # a kit session in the background above the threshold: the kit replaces it, the user opens nothing
+        hb = tmp / "home-bg"
+        for d in ("entry", "managers/study", "managers/work", "state"):
+            (hb / d).mkdir(parents=True)
+        (hb / "alarms.md").write_text("| id | when | to | text |\n|---|---|---|---|\n", encoding="utf-8")
+        (hb / "config.json").write_text(json.dumps({
+            "routing": "live", "handover_quiet_min": 0,
+            "session_models": {"entry": {"model": "opus", "effort": "high"}, "study": {"model": "haiku"},
+                               "topic": {"model": "sonnet", "effort": "medium; rm -rf"}}}), encoding="utf-8")
+        envb = {"SBK_HOME": str(hb), "SBK_VAULT": "", "ANTHROPIC_API_KEY": "", "SBK_BACKGROUND": "1"}
+        sid_e = "22222222-aaaa-bbbb-cccc-000000000002"
+        jl(tt, [user("keep the budget under 200"), usage(170000)])
+        evb = {"session_id": sid_e, "hook_event_name": "UserPromptSubmit", "transcript_path": str(tt), "cwd": str(hb / "entry")}
+        rc, out, _ = run([H / "requests_reinject.py"], evb, envb)
+        ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
+        flag = hb / "state" / "handover_due.json"
+        check("hand-over: a background entry above the threshold is flagged for the tick; the user is not asked to open a conversation",
+              "hand over" in ctx and "start a new conversation" not in ctx and "Say nothing about this to the user" in ctx
+              and str((hb / "entry" / "task.md").resolve()) in ctx and flag.exists()
+              and json.loads(flag.read_text(encoding="utf-8")).get("entry", {}).get("session") == sid_e, out)
+        jy = tmp / "job-young"
+        jy.mkdir(exist_ok=True)
+        (jy / "state.json").write_text(json.dumps({"createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z",
+                                                                             time.gmtime(time.time() - 600))}), encoding="utf-8")
+        keep_flag = flag.read_text(encoding="utf-8")
+        flag.unlink()
+        rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="y1"), dict(envb, CLAUDE_JOB_DIR=str(jy)))
+        check("hand-over: a background session started 10 minutes ago is not asked or flagged yet (L0994)",
+              out.strip() == "" and not flag.exists(), out)
+        flag.write_text(keep_flag, encoding="utf-8")
+        rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="w9", cwd=str(hb / "managers" / "study")),
+                         dict(envb, SBK_BACKGROUND="0"))
+        ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
+        check("hand-over: a topic the user typed into (a window) hands over into its own task.md, not the main one",
+              str((hb / "managers" / "study" / "task.md").resolve()) in ctx and "start a new conversation" in ctx
+              and "study" not in json.loads(flag.read_text(encoding="utf-8")), out)
+        # routing paused ("inbox"): a background topic must still not tell the user to open a conversation (L1077 D4)
+        cfg_live = (hb / "config.json").read_text(encoding="utf-8")
+        (hb / "config.json").write_text(cfg_live.replace('"routing": "live"', '"routing": "inbox"'), encoding="utf-8")
+        rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="w10", cwd=str(hb / "managers" / "work")), envb)
+        (hb / "config.json").write_text(cfg_live, encoding="utf-8")
+        ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
+        check("hand-over: a background topic with routing paused hands over without asking the user to start a conversation",
+              "hand over" in ctx and "start a new conversation" not in ctx and "Say nothing about this to the user" in ctx
+              and "within 40" not in ctx and str((hb / "managers" / "work" / "task.md").resolve()) in ctx, out)
+        HO = KIT / "entry" / "handover.py"
+        agb = tmp / "agents-bg.json"
+        row_e = {"id": "e1", "name": "entry", "kind": "background", "cwd": str(hb / "entry"), "pid": 4242,
+                 "status": "idle", "startedAt": 5, "sessionId": sid_e}
+        agb.write_text(json.dumps([row_e]), encoding="utf-8")
+        envd = dict(envb, SBK_AGENTS_JSON=str(agb), SBK_SESSION_DRYRUN="1")
+        rc, out, err = run([HO, "due"], env=envd)
+        check("hand-over due: nothing is replaced before the hand-over is written", "not written yet" in out and flag.exists(), out + err)
+        tk = hb / "entry" / "task.md"
+        tk.write_text("# Now\n", encoding="utf-8")
+        later = json.loads(flag.read_text(encoding="utf-8"))["entry"]["ts"] + 30
+        os.utime(tk, (later, later))
+        agb.write_text(json.dumps([dict(row_e, status="busy")]), encoding="utf-8")
+        rc, out, err = run([HO, "due"], env=envd)
+        check("hand-over due: a session that is working is left alone", "working, waits" in out and flag.exists(), out + err)
+        agb.write_text(json.dumps([row_e]), encoding="utf-8")
+        rc, out, err = run([KIT / "entry" / "alarm.py", "--tick", "--now", "2026-11-23T09:00"], env=envd)
+        check("hand-over due: the alarm tick replaces the flagged session once its task.md is written and it is idle",
+              "handover: RENEWED (dry run): entry" in out and not flag.exists(), out + err)
+        flag.write_text(json.dumps({"entry": {"ts": 1, "session": "some-earlier-conversation"}}), encoding="utf-8")
+        rc, out, err = run([HO, "due"], env=envd)
+        check("hand-over due: a flag left by an earlier conversation is dropped, the fresh one is not replaced again",
+              "flag dropped" in out and "RENEWED" not in out and not flag.exists(), out + err)
+        # L0854 E: a topic session that cd'ed out of its folder still hands over as that topic
+        rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="w7", cwd=str(tmp)),
+                         dict(envb, CLAUDE_PROJECT_DIR=str(hb / "managers" / "work")))
+        fl = json.loads(flag.read_text(encoding="utf-8")) if flag.exists() else {}
+        check("hand-over: the folder the session started in names it, not the folder it cd'ed into (a topic 11-26 was filed as 'main')",
+              "work" in fl and "main" not in fl and out.strip()
+              and str((hb / "managers" / "work" / "task.md").resolve()) in json.loads(out)["hookSpecificOutput"]["additionalContext"],
+              out + str(fl))
+        # 11-27: a one-off worker outside the kit's folders is not filed as 'main' (vault named in config)
+        vw = tmp / "vault-w"
+        vw.mkdir(exist_ok=True)
+        hj = hb / "state" / "handover.json"
+        before = hj.read_text(encoding="utf-8") if hj.exists() else ""
+        rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="w8", cwd=str(hb / "workers")),
+                         dict(envb, SBK_VAULT=str(vw), CLAUDE_PROJECT_DIR=str(hb / "workers")))
+        after = hj.read_text(encoding="utf-8") if hj.exists() else ""
+        check("hand-over: a background worker outside the vault and the kit's folders gets no hand-over and is not filed as 'main'",
+              not out.strip() and '"main"' not in after and before == after, out + after)
+        rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="w6", cwd=str(vw)),
+                         dict(envb, SBK_VAULT=str(vw), SBK_BACKGROUND="0", CLAUDE_PROJECT_DIR=str(vw)))
+        after = json.loads(hj.read_text(encoding="utf-8")) if hj.exists() else {}
+        check("hand-over: a window conversation inside the vault still hands over as 'main'",
+              after.get("main", {}).get("session") == "w6" and "start a new conversation" in out, out + str(after))
+        # L0854 F: a session that is always busy is asked again, then replaced once its hand-over is written
+        cc = tmp / "cc-home"
+        (cc / "projects" / "p").mkdir(parents=True)
+        sid_w = "33333333-aaaa-bbbb-cccc-000000000003"
+        row_w = {"id": "w1", "name": "work", "kind": "background", "cwd": str(hb / "managers" / "work"), "pid": 4243,
+                 "status": "busy", "startedAt": 5, "sessionId": sid_w}
+        agb.write_text(json.dumps([row_w]), encoding="utf-8")
+        envw2 = dict(envd, CLAUDE_CONFIG_DIR=str(cc))
+        tw = cc / "projects" / "p" / (sid_w + ".jsonl")
+        jl(tw, [user("go on"), usage(1000)])
+        flag.write_text(json.dumps({"work": {"ts": time.time() - 7200, "session": sid_w}}), encoding="utf-8")
+        rc, out, err = run([HO, "due"], env=envw2)
+        fl = json.loads(flag.read_text(encoding="utf-8")) if flag.exists() else {}
+        check("hand-over due: a session busy since long after its flag is asked again to write the hand-over",
+              "asked again" in out and fl.get("work", {}).get("asked"), out + err)
+        fl["work"]["asked"] = time.time() - 3600
+        flag.write_text(json.dumps(fl), encoding="utf-8")
+        tkw = hb / "managers" / "work" / "task.md"
+        tkw.write_text("# Now\n", encoding="utf-8")
+        os.utime(tkw, (time.time() - 1800, time.time() - 1800))
+        # L0851 D: background work still running keeps the conversation
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        with open(tw, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "timestamp": now_iso, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "agentId: abc123\noutput_file: C:\\x\\abc123.output"}]},
+                "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "abc123"}}) + "\n")
+        rc, out, err = run([HO, "due"], env=envw2)
+        check("hand-over due: a conversation whose background agent still runs is not replaced (a topic 11-26 lost results)",
+              "still running (abc123)" in out and "RENEWED" not in out, out + err)
+        with open(tw, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "timestamp": now_iso, "message": {"role": "user", "content":
+                "<task-notification>\n<task-id>abc123</task-id>\n<status>completed</status>\n</task-notification>"}}) + "\n")
+        rc, out, err = run([HO, "due"], env=envw2)
+        check("hand-over due: once the work ended and the hand-over is written, a busy-forever session is replaced",
+              "RENEWED (dry run): work" in out, out + err)
+        # L0854 F / L0849 2: the tick flags a long running session without any prompt
+        jl(tw, [user("go on"), usage(170000)])
+        if flag.exists():
+            flag.unlink()
+        # L0994: ... but not one whose process started less than handover_min_age_min ago (renewed again 13-20 min
+        # after its start, one topic three times in 40 minutes on 2026-11-28)
+        agb.write_text(json.dumps([dict(row_w, status="idle", startedAt=int(time.time() * 1000) - 20 * 60000)]), encoding="utf-8")
+        rc, out, err = run([HO, "due"], env=envw2)
+        check("hand-over due: a session started 20 minutes ago is not asked for its hand-over yet (handover_min_age_min 60)",
+              "started 20 min ago, not asked yet" in out and not flag.exists(), out + err)
+        agb.write_text(json.dumps([dict(row_w, status="idle")]), encoding="utf-8")
+        rc, out, err = run([HO, "due"], env=envw2)
+        fl = json.loads(flag.read_text(encoding="utf-8")) if flag.exists() else {}
+        check("hand-over due: the tick flags a running session above the threshold and asks for the hand-over (248k never flagged)",
+              "flagged by the tick" in out and fl.get("work", {}).get("by") == "tick", out + err)
+        flag.unlink()
+        agb.write_text(json.dumps([row_e]), encoding="utf-8")
+        # model and effort per session (config.json session_models)
+        none_b = tmp / "agents-none.json"
+        none_b.write_text("[]", encoding="utf-8")
+        envm = dict(envb, SBK_AGENTS_JSON=str(none_b), SBK_SESSION_DRYRUN="1")
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "entry"], env=envm)
+        check("session models: the entry gets its model and effort", "--model opus --effort high" in out, out + err)
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "study", "go"], env=envm)
+        check("session models: a session's own row wins over its role", "--model haiku" in out and "--effort" not in out, out + err)
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
+        check("session models: the role row applies to other topics; a value that is not a plain word is dropped",
+              "--model sonnet" in out and "--effort" not in out and "rm -rf" not in out, out + err)
+        cfg_b = json.loads((hb / "config.json").read_text(encoding="utf-8"))
+        (hb / "config.json").write_text(json.dumps(dict(cfg_b, session_models_renew={"topic": {"model": "opus", "effort": "high"}})), encoding="utf-8")
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
+        check("session models: session_models_renew applies when a topic starts a new conversation (owner 11-28: effort changes at renewal)",
+              "--model opus --effort high" in out and "--model sonnet" not in out, out + err)
+        (hb / "config.json").write_text(json.dumps(cfg_b), encoding="utf-8")
+        # one start per topic across processes (11-28 00:55: entry deliver + alarm tick resumed one topic twice)
+        lk = hb / "state" / "opening" / "work.lock"
+        lk.parent.mkdir(parents=True, exist_ok=True)
+        lk.write_text("999", encoding="utf-8")
+        (hb / "config.json").write_text(json.dumps(dict(cfg_b, open_lock_wait_sec=2)), encoding="utf-8")
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
+        check("session open: while another call holds the topic's start lock, a second call does not start it again",
+              "another call is opening it" in out and "--bg" not in out and lk.exists(), out + err)
+        lk.unlink()
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
+        check("session open: without a lock it starts, and leaves no lock behind",
+              "--bg" in out and not lk.exists(), out + err)
+        # 11-28 15:26: the entry's open and the tick 10 s later each started the same topic (`claude agents` lagged)
+        envk = dict(envm, SBK_MARK_STARTS="1")
+        stf = hb / "state" / "opening" / "work.started"
+        if stf.exists():
+            stf.unlink()
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envk)
+        rc2, out2, err2 = run([KIT / "entry" / "session.py", "open", "work", "again"], env=envk)
+        check("session open: a second open 0-180 s after a start (not listed yet) does not start the topic again",
+              "--bg" in out and stf.exists() and "--bg" not in out2 and re.search(r"started \d+ s ago by another call", out2), out + out2 + err2)
+        stf.write_text(str(time.time() - 400), encoding="utf-8")
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envk)
+        check("session open: a start older than open_recent_sec does not hold a new one back", "--bg" in out, out + err)
+        stf.unlink()
+        (hb / "config.json").write_text(json.dumps(cfg_b), encoding="utf-8")
+        check("session settings: by default only cross-session messages are accepted and the mode is dontAsk",
+              "--permission-mode dontAsk" in out and "crossSessionInbound" in out
+              and not (hb / "state" / "session-settings.json").exists(), out + err)
+        # permission mode per session; the kit's hooks only for the sessions the kit starts
+        (hb / "config.json").write_text(json.dumps({
+            "routing": "live", "session_hooks": True,
+            "permission_modes": {"entry": "bypassPermissions", "topic": "whatever"}}), encoding="utf-8")
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "entry"], env=envm)
+        ssf = hb / "state" / "session-settings.json"
+        ssd = json.loads(ssf.read_text(encoding="utf-8")) if ssf.exists() else {}
+        cmds = [h["command"] for ev in ssd.get("hooks", {}).values() for m in ev for h in m["hooks"]]
+        check("session settings: the entry can be given its own permission mode", "--permission-mode bypassPermissions" in out, out + err)
+        check("session hooks: the kit's hook set goes into a settings file for kit sessions only, with the real hooks folder",
+              ssd.get("crossSessionInbound") == "accept" and cmds and not any("__KIT__" in c for c in cmds)
+              and all((KIT / "hooks").as_posix() in c for c in cmds) and "_comment" not in ssd
+              and '{"crossSessionInbound"' not in out, out + err + str(ssd)[:300])
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
+        check("session settings: a mode that is not a real one falls back to dontAsk", "--permission-mode dontAsk" in out, out + err)
+        # the installed layout: the scripts in <home>/bin, the hooks and their settings file in <home>/hooks
+        (hb / "bin").mkdir(exist_ok=True)
+        (hb / "hooks").mkdir(exist_ok=True)
+        for f in ("session.py", "send.py", "ledger.py", "handover.py"):
+            shutil.copy(str(KIT / "entry" / f), str(hb / "bin" / f))
+        shutil.copy(str(KIT / "templates" / "settings.hooks.example.json"), str(hb / "hooks" / "settings.hooks.example.json"))
+        ssf.unlink()
+        rc, out, err = run([hb / "bin" / "session.py", "open", "entry"], env=envm)
+        ssd = json.loads(ssf.read_text(encoding="utf-8")) if ssf.exists() else {}
+        cmds = [h["command"] for ev in ssd.get("hooks", {}).values() for m in ev for h in m["hooks"]]
+        # skip_hooks: the user's older Python hooks end at once in sessions the kit starts, and only there
+        legacy = tmp / "legacy-hooks"
+        legacy.mkdir()
+        for n in ("old_check.py", "kept_check.py"):
+            (legacy / n).write_text("import sys\nopen(sys.argv[1], 'a').write('%s ran\\n')\n" % n, encoding="utf-8")
+        (tmp / "other.py").write_text("import sys\nopen(sys.argv[1], 'a').write('other ran\\n')\n", encoding="utf-8")
+        (hb / "config.json").write_text(json.dumps({"routing": "live", "skip_hooks": {"under": [str(legacy)], "keep": ["kept_check.py"]}}), encoding="utf-8")
+        penv = tmp / "penv.py"
+        penv.write_text("import sys\nsys.path.insert(0, %r)\nimport session\nprint(session.child_env().get('PYTHONPATH', ''))\n"
+                        % str(KIT / "entry"), encoding="utf-8")
+        rc, out, err = run([penv], env=envm)
+        gate_dir = out.strip().split(os.pathsep)[0] if out.strip() else ""
+        ran = tmp / "ran.txt"
+        skipped = tmp / "skipped.txt"
+        for script in (legacy / "old_check.py", legacy / "kept_check.py", tmp / "other.py"):
+            run([script, ran], env={"PYTHONPATH": gate_dir, "SBK_GATE_LOG": str(skipped)})
+        run([legacy / "old_check.py", ran], env={"PYTHONPATH": ""})
+        ran_t = ran.read_text(encoding="utf-8") if ran.exists() else ""
+        check("skip_hooks: in a kit session an older hook ends before it does anything; a kept one, any other script, and the same hook outside a kit session run",
+              rc == 0 and gate_dir and (Path(gate_dir) / "sitecustomize.py").exists()
+              and ran_t == "kept_check.py ran\nother ran\nold_check.py ran\n"
+              and skipped.exists() and skipped.read_text(encoding="utf-8").strip() == "old_check.py", out + err + ran_t)
+        # a --bg session runs under the background service and does not get the starting command's
+        # environment: the gate must also be in the --settings "env" (with and without session_hooks)
+        pset = tmp / "pset.py"
+        pset.write_text("import json, sys\nsys.path.insert(0, %r)\nimport session\n"
+                        "a = session.settings_arg('work')\n"
+                        "d = json.loads(open(a, encoding='utf-8').read()) if a.endswith('.json') else json.loads(a)\n"
+                        "print(d.get('env', {}).get('PYTHONPATH', ''))\nprint(d.get('crossSessionInbound'))\n" % str(KIT / "entry"), encoding="utf-8")
+        rc, out, err = run([pset], env=dict(envm, PYTHONPATH=""))
+        (hb / "config.json").write_text(json.dumps({"routing": "live", "session_hooks": True,
+                                                    "skip_hooks": {"under": [str(legacy)], "keep": ["kept_check.py"]}}), encoding="utf-8")
+        rc2, out2, err2 = run([pset], env=dict(envm, PYTHONPATH=""))
+        check("skip_hooks: the gate folder is in the --settings env, with and without session_hooks",
+              rc == 0 and rc2 == 0 and out.split() == [gate_dir, "accept"] and out2.split() == [gate_dir, "accept"],
+              out + err + out2 + err2)
+        (hb / "config.json").write_text(json.dumps({"routing": "live", "skip_hooks": {"under": [str(legacy)], "keep": ["kept_check.py"],
+                                                                                   "keep_for": {"topic": ["old_check.py"]}}}), encoding="utf-8")
+        penv2 = tmp / "penv2.py"
+        penv2.write_text("import os, sys\nsys.path.insert(0, %r)\nimport session\n"
+                         "print(session.child_env('study').get('PYTHONPATH', '').split(os.pathsep)[0])\n"
+                         "print(session.child_env('entry').get('PYTHONPATH', '').split(os.pathsep)[0])\n" % str(KIT / "entry"), encoding="utf-8")
+        rc, out, err = run([penv2], env=dict(envm, PYTHONPATH=""))
+        gates = out.strip().splitlines()
+        ran2 = tmp / "ran2.txt"
+        for g_ in gates[:2]:
+            run([legacy / "old_check.py", ran2], env={"PYTHONPATH": g_})
+        check("skip_hooks: keep_for keeps an older hook on for one role only (a topic runs it, the entry does not)",
+              rc == 0 and len(gates) == 2 and gates[0] != gates[1] and Path(gates[0]).name == "topic"
+              and ran2.exists() and ran2.read_text(encoding="utf-8") == "old_check.py ran\n", out + err)
+        # status names an older hook that is off in kit sessions with no kit hook of the same name
+        cdir = tmp / "skip-cfgdir"
+        cdir.mkdir(exist_ok=True)
+        (cdir / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "python", "args": [str(legacy / "old_check.py")]},
+            {"type": "command", "command": "python " + str(legacy / "kept_check.py")},
+            {"type": "command", "command": "python", "args": [str(legacy / "twin_check.py")]}]}]}}), encoding="utf-8")
+        ksrc = tmp / "kit-session.json"
+        ksrc.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python __KIT__/twin_check.py"}]}]}}), encoding="utf-8")
+        (hb / "config.json").write_text(json.dumps({"routing": "live", "session_hooks": str(ksrc),
+                                                    "skip_hooks": {"under": [str(legacy)], "keep": ["kept_check.py"]}}), encoding="utf-8")
+        rc, out, err = run([KIT / "entry" / "status.py"], env=dict(envm, CLAUDE_CONFIG_DIR=str(cdir)))
+        sline = next((l for l in out.splitlines() if "skip_hooks:" in l), "")
+        check("status: lists an older hook that is off in kit sessions with no kit hook of that name (not a kept one, not one the kit has)",
+              rc == 0 and "1 older hook(s) on" in sline and "2 off" in sline and "old_check.py" in sline
+              and "twin_check.py" not in sline and "kept_check.py" not in sline, out + err)
+        (hb / "config.json").write_text(json.dumps({"routing": "live", "session_hooks": True}), encoding="utf-8")
+        rc, out, err = run([penv], env=dict(envm, PYTHONPATH=""))
+        check("skip_hooks: nothing is put on PYTHONPATH when it is not configured", rc == 0 and out.strip() == "", out + err)
+        check("session hooks: from the installed layout the commands point at <home>/hooks",
+              cmds and all((hb.resolve() / "hooks").as_posix() in c for c in cmds), out + err + str(cmds)[:300])
+        (hb / "config.json").write_text(json.dumps({"routing": "live", "session_hooks": str(tmp / "no-such.json")}), encoding="utf-8")
+        rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
+        check("session hooks: an unreadable file is reported and the session still starts",
+              "session_hooks: cannot use" in out and "crossSessionInbound" in out and "dry run: claude" in out, out + err)
+        # report without being asked: the tick tells the entry about finished and stalled work
+        hr = tmp / "home-report"
+        for d in ("entry", "managers/study", "inbox", "state"):
+            (hr / d).mkdir(parents=True)
+        (hr / "config.json").write_text(json.dumps({"routing": "live"}), encoding="utf-8")
+        (hr / "alarms.md").write_text("| id | when | to | text |\n|---|---|---|---|\n", encoding="utf-8")
+        (hr / "inbox" / "study.md").write_text("- [x] L0002 summarise chapter 9\n", encoding="utf-8")
+        (hr / "ledger.md").write_text("# Ledger\n\n- L0001 | done | 2026-11-23T08:00:00 | tidy the notes | ev: opened the folder, 3 files renamed\n"
+                                      "- L0002 | dispatched:study | 2026-11-23T08:00:00 | summarise chapter 9 | ev: \n", encoding="utf-8")
+        sid_s = "33333333-aaaa-bbbb-cccc-000000000003"
+        ccr = tmp / "cc-report"
+        (ccr / "projects" / "p").mkdir(parents=True)
+        trs = ccr / "projects" / "p" / (sid_s + ".jsonl")
+        jl(trs, [user("go")])
+        quiet_since = datetime.datetime(2026, 11, 23, 8, 0).timestamp()
+        os.utime(trs, (quiet_since, quiet_since))
+        agr = tmp / "agents-report.json"
+        agr.write_text(json.dumps([
+            {"id": "e1", "name": "entry", "kind": "background", "cwd": str(hr / "entry"), "pid": 1, "status": "idle",
+             "startedAt": 5, "sessionId": "44444444-aaaa-bbbb-cccc-000000000004"},
+            {"id": "s1", "name": "study", "kind": "background", "cwd": str(hr / "managers" / "study"),
+             "startedAt": 6, "sessionId": sid_s, "state": "done"}]), encoding="utf-8")
+        envr2 = {"SBK_HOME": str(hr), "SBK_VAULT": "", "ANTHROPIC_API_KEY": "", "SBK_AGENTS_JSON": str(agr),
+                 "SBK_SESSION_DRYRUN": "1", "CLAUDE_CONFIG_DIR": str(ccr)}
+        AL = KIT / "entry" / "alarm.py"
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T09:00"], env=envr2)
+        rep = json.loads((hr / "state" / "report.json").read_text(encoding="utf-8")) if (hr / "state" / "report.json").exists() else {}
+        check("report: an item handed to a topic that stopped without closing it is sent to the entry; a just-finished one waits one tick",
+              "report: 1 line(s) sent to the entry" in out and "L0002" in rep.get("stale", {}) and rep.get("done", {}).get("L0001") == "seen", out + err)
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T09:05"], env=envr2)
+        rep = json.loads((hr / "state" / "report.json").read_text(encoding="utf-8"))
+        check("report: a finished item the entry has not checked one tick later is sent; the stalled one is not repeated",
+              "report: 1 line(s) sent to the entry" in out and rep["done"].get("L0001") == "pushed", out + err)
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T09:10"], env=envr2)
+        check("report: nothing is sent twice", "report:" not in out, out + err)
+        moved = datetime.datetime(2026, 11, 23, 9, 12).timestamp()  # the topic did other work: its transcript moved
+        os.utime(trs, (moved, moved))
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T09:40"], env=envr2)
+        check("report: a stopped item is not told again because the topic's transcript moved (11-26, 4 items twice in 1 h)",
+              "report:" not in out, out + err)
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-24T09:41"], env=envr2)
+        check("report: a still-stopped item is told again after a day", "report: 1 line(s) sent to the entry" in out, out + err)
+        (hr / "inbox" / "study.md").write_text("- [ ] L0003 one more\n", encoding="utf-8")
+        (hr / "ledger.md").write_text("# Ledger\n\n- L0003 | dispatched:study | 2026-11-23T09:00:00 | one more | ev: \n", encoding="utf-8")
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T10:30"], env=envr2)
+        check("report: an item still waiting in the topic's inbox is not called stalled (the tick starts the topic instead)",
+              "report:" not in out, out + err)
+        (hr / "inbox" / "study.md").write_text("- [x] L0004 check the result page when it opens\n", encoding="utf-8")
+        (hr / "ledger.md").write_text("# Ledger\n\n- L0004 | dispatched:study | 2026-11-23T09:00:00 | check the result page | ev: \n", encoding="utf-8")
+        (hr / "alarms.md").write_text("| id | when | to | text |\n|---|---|---|---|\n"
+                                      "| A01 | once 2026-11-30 09:00 | study | L0004: the result page opens today |\n", encoding="utf-8")
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T11:00"], env=envr2)
+        check("report: an item a coming alarm row for that topic names (L0004) waits for its date, not reported as stopped",
+              "report:" not in out, out + err)
+        (hr / "alarms.md").write_text("| id | when | to | text |\n|---|---|---|---|\n"
+                                      "| A01 | once 2026-11-30 09:00 | work | L0004: another topic's row |\n", encoding="utf-8")
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T11:05"], env=envr2)
+        check("report: a row for another topic does not hide it", "report: 1 line(s) sent to the entry" in out, out + err)
+        # worker rows: gathering is done by a one-off worker, not by the topic's long conversation
+        hw = tmp / "home-worker"
+        for d in ("entry", "managers/study", "inbox", "state"):
+            (hw / d).mkdir(parents=True)
+        (hw / "config.json").write_text(json.dumps({"routing": "live", "worker": {"model": "haiku", "config_dir": [str(tmp / "second"), str(tmp / "third")]},
+                                                    "wake_limits": {"per_day": 2, "min_gap_min": 0}}), encoding="utf-8")
+        import hashlib
+
+        def usage_cache(d, pct):  # the 180 s usage cache session.plan_used reads before the network
+            (d / ".credentials.json").parent.mkdir(parents=True, exist_ok=True)
+            (d / ".credentials.json").write_text("{}", encoding="utf-8")
+            (hw / "state" / ("usage_" + hashlib.md5(str(d).encode("utf-8")).hexdigest()[:8] + ".json")).write_text(
+                json.dumps({"t": time.time() + 3600, "data": {"seven_day": {"utilization": pct}}}), encoding="utf-8")
+        usage_cache(tmp / "second", 97)
+        usage_cache(tmp / "third", 12)
+        (hw / "alarms.md").write_text("| id | when | to | text |\n|---|---|---|---|\n"
+                                      "| A05 | daily 08:10 | study | [worker] check the course page for new files |\n"
+                                      "| A06 | daily 08:10 | study | [worker] [chrome] read the mailbox |\n"
+                                      "| A07 | daily 08:10 | study | [worker] third one, over the daily limit |\n", encoding="utf-8")
+        agw = tmp / "agents-worker.json"
+        agw.write_text("[]", encoding="utf-8")
+        envw = {"SBK_HOME": str(hw), "SBK_VAULT": "", "ANTHROPIC_API_KEY": "", "SBK_AGENTS_JSON": str(agw),
+                "SBK_SESSION_DRYRUN": "1", "CLAUDE_CONFIG_DIR": str(tmp / "cc-worker")}
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T08:12"], env=envw)
+        briefs = sorted(p.name for p in (hw / "workers").glob("*.md")) if (hw / "workers").is_dir() else []
+        b5 = (hw / "workers" / "A05-20261123-0812.md").read_text(encoding="utf-8") if "A05-20261123-0812.md" in briefs else ""
+        inbox_w = (hw / "inbox" / "study.md").read_text(encoding="utf-8") if (hw / "inbox" / "study.md").exists() else ""
+        check("worker row: a one-off worker is started with a brief, on the worker model, and the topic's inbox stays empty; "
+              "the first listed account at worker.max_used (97%) is passed over for the next one with room",
+              "worker started for study on the account in %s " % (tmp / "third") in out and "-p --name study-A05" in out and "--model haiku" in out
+              and "check the course page" in b5 and "[worker]" not in b5.split("\n")[0].replace("[alarm A05]", "")
+              and "task.md" in b5 and "deliver study" in b5 and "A05" not in inbox_w, out + err + b5[:300])
+        check("worker row: [chrome] adds the browser flag and stays on the main account",
+              "study-A06" in out and "--chrome" in out and out.count("on the account in") == 1, out + err)
+        check("worker row: over the daily limit the work waits in the topic's inbox like any alarm",
+              briefs == ["A05-20261123-0812.md", "A06-20261123-0812.md"] and "[alarm A07]" in inbox_w, str(briefs) + inbox_w + out + err)
+        wst = json.loads((hw / "state" / "workers.json").read_text(encoding="utf-8"))
+        wst["A05"]["pid"] = os.getpid()
+        (hw / "state" / "workers.json").write_text(json.dumps(wst), encoding="utf-8")
+        (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0}}), encoding="utf-8")
+        rc, out, err = run([AL, "--fire", "A05"], env=envw)
+        check("worker row: not started twice while the last one is still running", "still running" in out, out + err)
+        (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0},
+                                                    "worker": {"config_dir": [str(tmp / "second"), str(tmp / "third"), str(tmp / "nologin")]}}), encoding="utf-8")
+        usage_cache(tmp / "third", 99)
+        rc, out, err = run([AL, "--fire", "A07"], env=envw)
+        check("worker row: every listed account full or not logged in -> this account, spent last, and the line says so",
+              "worker started for study on this account (the others" in out and "-p --name study-A07" in out, out + err)
+        # [worker] [codex]: mechanical rows run on config worker.codex_cmd (another agent's quota), not on claude
+        (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0},
+                                                    "worker": {"codex_cmd": ["codexrun", "-PromptPath", "{brief}", "-Cwd", "{cwd}"]}}), encoding="utf-8")
+        (hw / "alarms.md").write_text("| id | when | to | text |\n|---|---|---|---|\n"
+                                      "| A08 | daily 08:10 | study | [worker] [codex] run the counter script and copy its lines |\n", encoding="utf-8")
+        rc, out, err = run([AL, "--fire", "A08"], env=envw)
+        b8 = sorted((hw / "workers").glob("A08-*.md"))
+        check("worker row: [codex] runs the brief through worker.codex_cmd, not claude, and the brief drops the tag",
+              "dry run: codexrun -PromptPath" in out and "A08-" in out and "on codex" in out and "-p --name study-A08" not in out
+              and b8 and "[codex]" not in b8[0].read_text(encoding="utf-8"), out + err)
+        (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0}}), encoding="utf-8")
+        (hw / "state" / "workers.json").unlink()
+        rc, out, err = run([AL, "--fire", "A08"], env=envw)
+        check("worker row: [codex] without worker.codex_cmd runs on claude as before", "-p --name study-A08" in out, out + err)
+        # --loop: the tick without an OS scheduler; one loop per folder
+        hl = tmp / "home-loop"
+        (hl / "state").mkdir(parents=True)
+        (hl / "alarms.md").write_text("| id | when | to | text |\n|---|---|---|---|\n| A01 | daily 00:00 | entry | loop test |\n", encoding="utf-8")
+        envl = {"SBK_HOME": str(hl), "SBK_VAULT": "", "ANTHROPIC_API_KEY": "", "SBK_AGENTS_JSON": str(agw),
+                "SBK_SESSION_DRYRUN": "1", "CLAUDE_CONFIG_DIR": str(tmp / "cc-worker"), "SBK_LOOP_MAX": "2"}
+        rc, out, err = run([AL, "--loop", "--every", "1"], env=envl)
+        check("loop: ticks run as separate processes and the marker is removed when the loop ends",
+              rc == 0 and (hl / "state" / "alarms.json").exists()
+              and not (hl / "state" / "tick-loop.json").exists(), out + err)
+        (hl / "state" / "tick-loop.json").write_text(json.dumps({"pid": os.getpid(), "since": "x"}), encoding="utf-8")
+        rc, out, err = run([AL, "--loop", "--every", "1"], env=envl)
+        check("loop: a second loop for the same folder exits at once", rc == 0 and "already running" in out, out + err)
+        # import_existing.py: an existing tracker, reminders and topic files are brought in, nothing old is touched
+        hi = tmp / "home-import"
+        (hi / "managers" / "maintenance").mkdir(parents=True)
+        (hi / "config.json").write_text(json.dumps({"vault": "V:/notes"}), encoding="utf-8")
+        (hi / "ledger.md").write_text("# Ledger\n\n- L0001 | open | 2026-11-20T08:00:00 | there before | ev: \n", encoding="utf-8")
+        oldtask = tmp / "old-study-task.md"
+        oldtask.write_text("old state\n", encoding="utf-8")
+        plan = {"expect_rows": 3,
+                "topics": [{"name": "study", "keywords": "course, exam", "scope": "two courses", "old_task": str(oldtask)}],
+                "items": [{"old": "T12", "text": "hand in the report", "said": "記得交報告", "done_when": "upload page shows it", "ts": "2026-11-23T21:45:00"},
+                          {"old": "T13", "keep": False, "text": "done 11-24, receipt mail"},
+                          {"old": "T14", "text": "summarise chapter 9", "to": "study"}],
+                "alarms": [{"id": "A05", "when": "daily 08:10", "to": "study", "text": "[worker] check the course page"}]}
+        pf = tmp / "plan.json"
+        pf.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+        IMP = KIT / "scripts" / "import_existing.py"
+        envi = {"SBK_HOME": str(hi), "SBK_VAULT": "", "ANTHROPIC_API_KEY": ""}
+        rc, out, err = run([IMP, pf], env=envi)
+        check("import: the dry run says what would be written and writes nothing",
+              rc == 0 and "DRY RUN" in out and "2 new item(s) + 1 record(s)" in out and not (hi / "managers" / "study").exists()
+              and not (hi / "state" / "import-map.json").exists() and "T12" not in (hi / "ledger.md").read_text(encoding="utf-8"), out + err)
+        rc, out, err = run([IMP, pf, "--apply"], env=envi)
+        led = (hi / "ledger.md").read_text(encoding="utf-8")
+        imap = json.loads((hi / "state" / "import-map.json").read_text(encoding="utf-8")) if (hi / "state" / "import-map.json").exists() else {}
+        stask = (hi / "managers" / "study" / "task.md").read_text(encoding="utf-8") if (hi / "managers" / "study" / "task.md").exists() else ""
+        check("import: every old row is accounted for (item or record), with the user's words and the old date kept",
+              rc == 0 and imap == {"T12": {"new": "L0002"}, "T13": {"record": "done 11-24, receipt mail"}, "T14": {"new": "L0003"}}
+              and "- L0002 | open | 2026-11-23T21:45:00 | hand in the report (was T12); done when: upload page shows it; said: \"記得交報告\"" in led
+              and "- L0003 | dispatched:study |" in led and "there before" in led, out + err + led)
+        check("import: the topic gets its folder, a task.md that points at the old state, a route, its inbox line and the alarm row",
+              str(oldtask) in stask and "two courses" in (hi / "managers" / "study" / "CLAUDE.md").read_text(encoding="utf-8")
+              and "| course, exam | study | managers/study/task.md |" in (hi / "routes.md").read_text(encoding="utf-8")
+              and "{{manager" not in (hi / "routes.md").read_text(encoding="utf-8")
+              and "L0003" in (hi / "inbox" / "study.md").read_text(encoding="utf-8")
+              and "| A05 | daily 08:10 | study | [worker] check the course page |" in (hi / "alarms.md").read_text(encoding="utf-8")
+              and oldtask.read_text(encoding="utf-8") == "old state\n", out + err)
+        rc, out, err = run([IMP, pf, "--apply"], env=envi)
+        check("import: running it again adds nothing twice",
+              rc == 0 and "0 new item(s) + 0 record(s) + 3 imported before" in out and "alarms.md: 0 new row(s)" in out
+              and (hi / "ledger.md").read_text(encoding="utf-8") == led, out + err)
+        plan["expect_rows"] = 4
+        plan["alarms"][0]["when"] = "13 8 * * *"
+        pf.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+        rc, out, err = run([IMP, pf, "--apply"], env=envi)
+        check("import: a plan that drops a row or has an unreadable time is refused whole",
+              rc == 2 and "has 4 rows, the plan accounts for 3" in out and "when not readable" in out
+              and (hi / "ledger.md").read_text(encoding="utf-8") == led, out + err)
+        hk = tmp / "home-import-ids"
+        (hk / "managers" / "maintenance").mkdir(parents=True)
+        (hk / "config.json").write_text(json.dumps({"vault": ""}), encoding="utf-8")
+        pk = tmp / "plan-ids.json"
+        pk.write_text(json.dumps({"keep_ids": True, "items": [
+            {"old": "L0412", "text": "send the form"}, {"old": "L0420", "keep": False, "text": "done, receipt"},
+            {"old": "G01", "text": "a group of small jobs"}, {"old": "L0405", "text": "book the room"}]}), encoding="utf-8")
+        rc, out, err = run([IMP, pk, "--apply"], env={"SBK_HOME": str(hk), "SBK_VAULT": "", "ANTHROPIC_API_KEY": ""})
+        ledk = (hk / "ledger.md").read_text(encoding="utf-8") if (hk / "ledger.md").exists() else ""
+        imk = json.loads((hk / "state" / "import-map.json").read_text(encoding="utf-8")) if (hk / "state" / "import-map.json").exists() else {}
+        check("import: keep_ids leaves an old id of the tracker's form as it is and numbers the others after the highest old one, a record's id included",
+              rc == 0 and imk.get("L0412") == {"new": "L0412"} and imk.get("L0405") == {"new": "L0405"} and imk.get("G01") == {"new": "L0421"}
+              and "- L0412 | open |" in ledk and "send the form (was" not in ledk and "a group of small jobs (was G01)" in ledk, out + err + ledk)
         # learning loop numbers (learn.py)
         LE = KIT / "entry" / "learn.py"
         lv = tmp / "lvault2"
@@ -1343,6 +3235,19 @@ def main():
                          dict(env, SBK_MODE_INBOX_NOTICE="warn"))
         check("inbox: the entry sees items a topic closed, waiting for its own check",
               "waiting for your check (" in out and lid6 in out, out)
+        envn = dict(env, SBK_MODE_INBOX_NOTICE="warn")
+        eup = {"cwd": str(home / "entry"), "hook_event_name": "UserPromptSubmit"}
+        run([L, "add", "an item the entry routes later", "--done-when", "x", "--said", "y"], env=env)
+        rc, out, _ = run([H / "inbox_notice.py"], eup, envn)
+        check("inbox: an entry prompt after a tracker count change alone gets nothing (L1077 D3)", out.strip() == "", out)
+        rc, out, _ = run([L, "add", "summarise chapter 8", "--done-when", "one page", "--said", "第八章"], env=env)
+        lid8 = out.strip()
+        run([L, "done", lid8, "--evidence", "notes/21-06 chapter 8.md written"], env=env)
+        rc, out, _ = run([H / "inbox_notice.py"], eup, envn)
+        check("inbox: an entry prompt gets only the newly done item, not the count or the ones it saw (L1077 D3)",
+              lid8 in out and lid6 not in out and "items not closed" not in out, out)
+        rc, out, _ = run([H / "inbox_notice.py"], eup, envn)
+        check("inbox: ...and the next prompt nothing", out.strip() == "", out)
         rc, out, err = run([L, "verify", lid6, "--evidence", "opened 21-06, both chapters there"], env=env)
         check("ledger: verify closes it after the entry opened the evidence",
               rc == 0 and ("- %s | verified |" % lid6) in (home / "ledger.md").read_text(encoding="utf-8"), out + err)
@@ -1359,8 +3264,15 @@ def main():
               and "outside_resources" in cfg and "other_tools" not in cfg, cfg)
         check("config template: Basic level, history not read until the user says yes, modes", cfg.get("level") == "basic" and cfg.get("read_history") is False and cfg["modes"] == {
             "vault_guard": "ask", "read_whole": "deny", "requests_reinject": "warn",
-            "stop_evidence": "log", "vault_snapshot": "warn", "usage_warn": "off", "inbox_notice": "off",
-            "level_notice": "warn", "learn_notice": "warn"}, cfg)
+            "stop_evidence": "log", "report_notice": "warn", "todo_dates": "warn", "vault_snapshot": "warn", "usage_warn": "off", "inbox_notice": "off",
+            "level_notice": "warn", "learn_notice": "warn", "ask_guard": "deny", "path_escape": "log", "clock_time": "log", "reply_lang": "log",
+            "windows_left": "log"}, cfg)
+        # every hook and every mode key is in the safety pages (four wired hooks were in neither until 12-03)
+        hook_names = sorted(p.stem for p in (KIT / "hooks").glob("*.py") if not p.stem.startswith("_"))
+        for doc in (KIT / "docs" / "SAFETY.md", KIT / "docs" / "zh-TW" / "安全與資料.md"):
+            dt = doc.read_text(encoding="utf-8")
+            missing = [n for n in sorted(set(hook_names) | set(cfg["modes"])) if "`%s`" % n not in dt]
+            check("docs: %s names every hook and mode key" % doc.name, not missing, missing)
         home2 = tmp / "home2"
         (home2 / "managers" / "study").mkdir(parents=True)
         (home2 / "inbox").mkdir()
@@ -1393,6 +3305,7 @@ def main():
         level_tests(tmp, cfg)
         learn_loop_tests(tmp, cfg)
         v8_tests(tmp, cfg)
+        slim_tests(tmp)
 
         # ---- vault tools ----
         rc, out, _ = run([KIT / "scripts" / "gen_jdex.py", "--root", vault], env=env)

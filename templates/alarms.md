@@ -16,6 +16,9 @@ Computer off or asleep: nothing fires then. At the next tick a missed row fires 
 - `monthly 1 10:00`   (day 1-31; a short month uses its last day)
 - `once 2030-01-31 18:00`
 
+Add a row with `python ../../bin/alarm.py --add "<when>" <to> "<text>"`: it takes the next free id under a lock and prints it (two sessions writing rows by hand at the same minute took the same id).
+A row that wakes a topic for a tracker item names the item (L0003): until it fires, the tick does not report that item to the entry as stopped.
+
 Keep this short. Every row must lead to an action somebody takes; delete rows nobody acts on.
 No polling alarms ("check every 10 minutes"): ask for a one-time or daily check instead.
 Plan defaults (set at install): Pro, API or not sure: M01 only. Max and higher: M01 and M02.
@@ -25,3 +28,4 @@ Plan defaults (set at install): Pro, API or not sure: M01 only. Max and higher: 
 | M01 | weekly sun 20:00 | maintenance | Weekly review (learning loop): learn.py trend; group the week's corrections and confirmations by kind into preferences, skills and hook proposals; find missed items and "done" without evidence; clean old lines |
 | T01 | monthly 1 10:00 | maintenance | Re-check the outside resources table (channels.md): only what the user has |
 | H01 | daily 21:30 | handover | Long background conversations hand over to fresh ones |
+| H02 | daily 05:20 | slim | Day-old ticked inbox lines and Closed lines move to archive files (slim.py) |
