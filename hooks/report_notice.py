@@ -707,8 +707,8 @@ def unchecked(text, touched=None, me=None):
 
 CHECK_NOTE = ("[todo_checked] In the user's to-do list these rows ask him to send, paste, pay or submit, and their 查核 "
               "does not cover what he would send: {rows}. Do not tell him to do them yet: have the topic check the current "
-              "files and put the record's path after 查核： in that row first (owner 11-26 「叫我傳之後要叫我先別傳」; "
-              "11-27 「你要叫我繳費卻沒有檢查要送出的東西正不正確」).")
+              "files and put the record's path after 查核： in that row first (seen: the user was told to send, then told to wait; "
+              "told to pay before what he sends was checked).")
 
 
 def check_note(text, touched=None, me=None, who=""):

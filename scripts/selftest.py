@@ -594,15 +594,15 @@ def learn_loop_tests(tmp, cfg):
           and "preferences written: 2" in out and "corrections this week:" in out and "same kind again" in out, out + err)
     # 6. a hook's quote of older words is not written as new words; a long note moves its reviewed lines to the archive
     (cc / "hooks").mkdir(exist_ok=True)
-    (cc / "hooks" / "quote_hook.py").write_text('R = "本人 10-27「先查再回答」：…"\n', encoding="utf-8")
-    rc, out, err = run([LE, "add", "correction", "自加限制", "先查再回答", "--now", "2026-12-20"],
+    (cc / "hooks" / "quote_hook.py").write_text('R = "本人 10-27「範例原話」：…"\n', encoding="utf-8")
+    rc, out, err = run([LE, "add", "correction", "自加限制", "範例原話", "--now", "2026-12-20"],
                        env=dict(envl, CLAUDE_CONFIG_DIR=str(cc)))
     check("learn: words a hook prints as the user's of another day are written as that, not as new words",
-          rc == 0 and "「（hook 引的 10-27 原話，不是新話）先查再回答」" in note.read_text(encoding="utf-8"), out + err)
-    rc, out, err = run([LE, "add", "correction", "自加限制", "先查再回答", "--now", "2026-10-27"],
+          rc == 0 and "「（hook 引的 10-27 原話，不是新話）範例原話」" in note.read_text(encoding="utf-8"), out + err)
+    rc, out, err = run([LE, "add", "correction", "自加限制", "範例原話", "--now", "2026-10-27"],
                        env=dict(envl, CLAUDE_CONFIG_DIR=str(cc)))
     check("learn: the same words on the day the hook dates them are the user's words", rc == 0 and out.startswith(
-        "- 2026-10-27 | 糾正 | 自加限制 | 「先查再回答」"), out + err)
+        "- 2026-10-27 | 糾正 | 自加限制 | 「範例原話」"), out + err)
     with note.open("a", encoding="utf-8") as f:
         for i in range(420):
             f.write("- 2026-12-%02d | 糾正 | kind-%d | 「%s」\n" % (14 + i % 6, i % 9, "長" * 80))
@@ -1457,7 +1457,7 @@ def main():
         check("report_notice: Stop in block mode stops that turn once", rc == 0 and '"decision": "block"' in out, out)
         rc, out, _ = run([RN], dict(stop, stop_hook_active=True), envr)
         check("report_notice: ... and the second Stop passes", rc == 0 and out.strip() == "", out)
-        # seen 12-02 (grad-tw 21:54 / 22:00): the session answered 'not his to see', a task notification ended the turn
+        # seen 12-02 (21:54 / 22:00): the session answered 'not his to see', a task notification ended the turn
         # again, and the same uploads stopped it a second time
         asked = at(80, {"type": "user", "isMeta": True, "message": {"role": "user", "content":
                         "Stop hook feedback:\nThis turn changed what the user can see and the entry has not heard it: "
@@ -1780,7 +1780,7 @@ def main():
         check("ledger: closing it without saying where the reply is refused", rc != 0 and "reply" in (out + err), out + err)
         rc, out, err = run([L, "done", lid, "--evidence", "portals re-sent 10:05; reply draft in thread 1a1f27fa6519a569 read back"], env=env)
         check("ledger: closing it with the reply draft named passes", rc == 0, out + err)
-        # 11-29: course-psych, handed one part of L0582 with --ledger, closed the whole item with its part's evidence
+        # 11-29: a topic, handed one part of L0582 with --ledger, closed the whole item with its part's evidence
         rc, out, _ = run([L, "add", "use every quota before its reset", "--to", "study"], env=env)
         lo = out.strip()
         lab_dir, study_dir, entry_dir = home / "managers" / "lab", home / "managers" / "study", home / "managers" / "entry"
@@ -1995,7 +1995,7 @@ def main():
         check("session duplicates: two busy conversations of one topic are reported, neither is stopped",
               "claude stop" not in out and "also busy, left running: id0" in out, out + err)
         # priority: a hot topic (deadline today, the user waiting) gets a place first and is never stopped for
-        # one that is not hot; config session_priority orders the rest (kiki 11-27 waited 10+ minutes)
+        # one that is not hot; config session_priority orders the rest (a hot topic 11-27 waited 10+ minutes)
         hotf = hw / "state" / "hot.json"; hotf.parent.mkdir(parents=True, exist_ok=True)
         hotf.write_text(json.dumps({"work": "2099-01-01T00:00"}), encoding="utf-8")
         ag(("study", "busy"), ("maintenance", "busy"))
@@ -2039,7 +2039,7 @@ def main():
               and "also waiting for room: gamma" in out, out + err)
         for n in ("alpha", "beta", "gamma"):
             (hw / "inbox" / (n + ".md")).write_text("- [x] L0010 | x | go\n", encoding="utf-8")
-        # 11-28 career: a running idle topic with a line send.py wrote (no push) sat idle for an hour
+        # 11-28: a running idle topic with a line send.py wrote (no push) sat idle for an hour
         ag(("study", "idle"), ("maintenance", "busy"))
         ib = hw / "inbox" / "study.md"
         ib.write_text("- [ ] L0012 | 2026-12-23T08:40 | fix the scan\n", encoding="utf-8")
@@ -2173,7 +2173,7 @@ def main():
         (hw / "config.json").write_text(json.dumps(cfg1), encoding="utf-8")
         # a resumed or renamed conversation shows under a title of its own: it is still found by its folder,
         # and a resume names it again
-        agents.write_text(json.dumps([{"pid": 7, "id": "idr", "name": "junior-group-payment-check", "status": "busy",
+        agents.write_text(json.dumps([{"pid": 7, "id": "idr", "name": "unrelated-auto-title", "status": "busy",
                                        "kind": "background", "cwd": str(hw / "managers" / "study"), "startedAt": 1,
                                        "sessionId": "sess-r"}]), encoding="utf-8")
         rc, out, err = run([S, "open", "study"], env=envl)
@@ -2760,7 +2760,7 @@ def main():
         rc, out, _ = run([H / "requests_reinject.py"], dict(evb, session_id="w7", cwd=str(tmp)),
                          dict(envb, CLAUDE_PROJECT_DIR=str(hb / "managers" / "work")))
         fl = json.loads(flag.read_text(encoding="utf-8")) if flag.exists() else {}
-        check("hand-over: the folder the session started in names it, not the folder it cd'ed into (career 11-26 was filed as 'main')",
+        check("hand-over: the folder the session started in names it, not the folder it cd'ed into (a topic 11-26 was filed as 'main')",
               "work" in fl and "main" not in fl and out.strip()
               and str((hb / "managers" / "work" / "task.md").resolve()) in json.loads(out)["hookSpecificOutput"]["additionalContext"],
               out + str(fl))
@@ -2806,7 +2806,7 @@ def main():
                 {"type": "tool_result", "tool_use_id": "t1", "content": "agentId: abc123\noutput_file: C:\\x\\abc123.output"}]},
                 "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "abc123"}}) + "\n")
         rc, out, err = run([HO, "due"], env=envw2)
-        check("hand-over due: a conversation whose background agent still runs is not replaced (career 11-26 lost results)",
+        check("hand-over due: a conversation whose background agent still runs is not replaced (a topic 11-26 lost results)",
               "still running (abc123)" in out and "RENEWED" not in out, out + err)
         with open(tw, "a", encoding="utf-8") as f:
             f.write(json.dumps({"type": "user", "timestamp": now_iso, "message": {"role": "user", "content":
@@ -2819,7 +2819,7 @@ def main():
         if flag.exists():
             flag.unlink()
         # L0994: ... but not one whose process started less than handover_min_age_min ago (renewed again 13-20 min
-        # after its start, grad-tw three times in 40 minutes on 2026-11-28)
+        # after its start, one topic three times in 40 minutes on 2026-11-28)
         agb.write_text(json.dumps([dict(row_w, status="idle", startedAt=int(time.time() * 1000) - 20 * 60000)]), encoding="utf-8")
         rc, out, err = run([HO, "due"], env=envw2)
         check("hand-over due: a session started 20 minutes ago is not asked for its hand-over yet (handover_min_age_min 60)",
@@ -2827,7 +2827,7 @@ def main():
         agb.write_text(json.dumps([dict(row_w, status="idle")]), encoding="utf-8")
         rc, out, err = run([HO, "due"], env=envw2)
         fl = json.loads(flag.read_text(encoding="utf-8")) if flag.exists() else {}
-        check("hand-over due: the tick flags a running session above the threshold and asks for the hand-over (otto 248k never flagged)",
+        check("hand-over due: the tick flags a running session above the threshold and asks for the hand-over (248k never flagged)",
               "flagged by the tick" in out and fl.get("work", {}).get("by") == "tick", out + err)
         flag.unlink()
         agb.write_text(json.dumps([row_e]), encoding="utf-8")
@@ -2848,7 +2848,7 @@ def main():
         check("session models: session_models_renew applies when a topic starts a new conversation (owner 11-28: effort changes at renewal)",
               "--model opus --effort high" in out and "--model sonnet" not in out, out + err)
         (hb / "config.json").write_text(json.dumps(cfg_b), encoding="utf-8")
-        # one start per topic across processes (11-28 00:55: entry deliver + alarm tick resumed course-psych twice)
+        # one start per topic across processes (11-28 00:55: entry deliver + alarm tick resumed one topic twice)
         lk = hb / "state" / "opening" / "work.lock"
         lk.parent.mkdir(parents=True, exist_ok=True)
         lk.write_text("999", encoding="utf-8")
@@ -2860,7 +2860,7 @@ def main():
         rc, out, err = run([KIT / "entry" / "session.py", "open", "work", "go"], env=envm)
         check("session open: without a lock it starts, and leaves no lock behind",
               "--bg" in out and not lk.exists(), out + err)
-        # 11-28 15:26: the entry's open and the tick 10 s later each started ai-detect (`claude agents` lagged)
+        # 11-28 15:26: the entry's open and the tick 10 s later each started the same topic (`claude agents` lagged)
         envk = dict(envm, SBK_MARK_STARTS="1")
         stf = hb / "state" / "opening" / "work.started"
         if stf.exists():
@@ -3015,7 +3015,7 @@ def main():
         moved = datetime.datetime(2026, 11, 23, 9, 12).timestamp()  # the topic did other work: its transcript moved
         os.utime(trs, (moved, moved))
         rc, out, err = run([AL, "--tick", "--now", "2026-11-23T09:40"], env=envr2)
-        check("report: a stopped item is not told again because the topic's transcript moved (kiki 11-26, 4 items twice in 1 h)",
+        check("report: a stopped item is not told again because the topic's transcript moved (11-26, 4 items twice in 1 h)",
               "report:" not in out, out + err)
         rc, out, err = run([AL, "--tick", "--now", "2026-11-24T09:41"], env=envr2)
         check("report: a still-stopped item is told again after a day", "report: 1 line(s) sent to the entry" in out, out + err)

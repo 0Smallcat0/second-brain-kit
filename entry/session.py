@@ -397,7 +397,7 @@ def model_args(name, new=False):
     """--model / --effort for one session, from config.json "session_models":
     {"<session name>" or "<role>": {"model": "...", "effort": "..."}} (a name wins over its role: entry,
     topic, maintenance). Nothing set: Claude Code's own default, as before.
-    "session_models_renew" (owner 11-28 00:3x 「Effort調高可以等對話自動換新時順便調」): a table that takes
+    "session_models_renew" (asked 11-28: change the effort when a conversation renews anyway): a table that takes
     effect only when a topic starts a NEW conversation (renewal or first open; new=True); from then on that
     topic stays on it (state/renewed.json), while a resumed old conversation keeps "session_models"."""
     c = cfg()
@@ -659,7 +659,7 @@ def _norm(p):
 def _owner(cwd):
     """The kit session a working folder belongs to (entry, or the NAME of managers/NAME), else "".
     Found from the folder, not the display name: a resumed or renamed conversation gets a title of its own
-    (grad-tw showed as "junior-group-payment-check", 2026-11-26) and was then not found by name."""
+    (a topic showed under an unrelated auto title, 2026-11-26) and was then not found by name."""
     try:
         home = [x.lower() for x in send.home().resolve().parts]
         parts = list(Path(cwd).resolve().parts)
@@ -728,7 +728,7 @@ def _has_transcript(sid):
 
 def resumable(name, rows=None):
     """The stopped conversation of NAME (state done, stopped or failed, not alive) that worked last, or None.
-    By the transcript's last write, not by start: a duplicate opened later but idle (kiki 11-27, acf9eb9c
+    By the transcript's last write, not by start: a duplicate opened later but idle (one topic 11-27, acf9eb9c
     opened 12:00, stopped 12:08) was continued instead of the conversation doing the work (280f2b64)."""
     rows = rows if rows is not None else rows_all()
     # Any dead row is the topic's conversation: done/stopped, failed (crash, reboot) and also blocked or working
@@ -825,7 +825,7 @@ def _last_active(r):
 
 def dedupe(rows=None):
     """One live conversation per topic. find() sees only the first live row of a name, so a second one
-    (kiki 11-27: a fresh open at 10:42 after the crash while the old conversation came back) ran unseen:
+    (11-27: a fresh open at 10:42 after the crash while the old conversation came back) ran unseen:
     it counted against the cap and every push failed (two sessions under one name). Stop the extra idle
     ones, keeping a busy one, else the one whose transcript moved last; two busy ones are reported, not stopped."""
     rows = rows if rows is not None else running()
@@ -946,8 +946,8 @@ def requested(name):
 
 def wake_ok(name, c, now):
     """--scheduled only: per-day cap and minimum gap per session, both from config wake_limits. The limits are for
-    scheduled work: a request from the entry waiting in the inbox is not held by them (kiki, career, course-3ir and
-    course-animal waited for midnight at 23:32 on 2026-11-28 with the user's requests in their inboxes)."""
+    scheduled work: a request from the entry waiting in the inbox is not held by them (four topics
+    waited for midnight at 23:32 on 2026-11-28 with the user's requests in their inboxes)."""
     lim = c.get("wake_limits") if isinstance(c.get("wake_limits"), dict) else {}
     per_day = int(lim.get("per_day", 4))
     gap = datetime.timedelta(minutes=int(lim.get("min_gap_min", 120)))
@@ -1063,7 +1063,7 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
     hot = hot_all()
     me = rank(name, hot)
     if name != "entry" and not replace_ok and name not in hot:
-        # a hot topic waiting for a place keeps the last one: on 11-27 kiki (fees due that day, the user
+        # a hot topic waiting for a place keeps the last one: on 11-27 a topic (a deadline that day, the user
         # waiting) did not start for 10+ minutes because every place the entry freed was taken by the tick
         waits = sorted(n for n in hot if n != name and unticked(n) and not find(n, rows) and n not in _OPENED)
         if waits and len(others) + len(pending) + 1 >= cap:
@@ -1073,7 +1073,7 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
     if name != "entry" and not replace_ok and len(others) + len(pending) >= cap:
         # least important first, then oldest; a hot topic is never stopped for one that is not hot
         # a session waiting for its hand-over keeps its place: it is idle only because it was told to write the
-        # hand-over and stop; the tick stopped grad-tw for otto (23:07) and for portfolio (23:32) on 2026-11-28 and
+        # hand-over and stop; the tick stopped one for two others (23:07, 23:32) on 2026-11-28 and
         # it stayed off until the next tick or the entry opened it, while the user waited for its PDF
         idle = sorted((r for r in others if r["status"] == "idle" and not unticked(r["name"])
                        and r["name"] not in _OPENED and not (r["name"] in hot and name not in hot)
@@ -1099,7 +1099,7 @@ def open_session(name, first="", replace_ok=False, text=None, fresh=False):
             print("running: %s (another call is opening it; the work waits in its inbox)" % name)
             return 0
         # another call (the entry's deliver, the alarm tick) may have opened it while this one waited:
-        # on 2026-11-28 00:55 both found course-psych stopped and resumed it 0.4 s apart (two live conversations)
+        # on 2026-11-28 00:55 both found one topic stopped and resumed it 0.4 s apart (two live conversations)
         allrows = rows_all()
         now_rows = [r for r in allrows if r["alive"] and r["name"] not in _STOPPED]
         if find(name, now_rows):
@@ -1131,7 +1131,7 @@ def _mark_started(name):
 def _recent_start(name, c):
     """True (and says so) if another call started NAME less than config "open_recent_sec" (180) ago.
     `claude agents` lists a conversation only some seconds after `claude --bg` returns, and the start lock
-    is gone by then: on 2026-11-28 15:26 the entry's `session.py open ai-detect` (07:26:51Z) and the alarm
+    is gone by then: on 2026-11-28 15:26 the entry's `session.py open <topic>` (07:26:51Z) and the alarm
     tick (07:27:01Z) each started one, two live conversations on one topic for 3 minutes."""
     try:
         age = time.time() - float(_started_file(name).read_text(encoding="utf-8").strip())

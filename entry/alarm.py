@@ -190,7 +190,7 @@ def fire(row, late=False, now=None):
 
 def nudge(name, c, now):
     """A running session that sits idle with unticked inbox lines gets one note to take them (send.py
-    writes only the inbox line; drain() skipped every running session, so career sat idle 14:27-15:2x
+    writes only the inbox line; drain() skipped every running session, so one topic sat idle 14:27-15:2x
     on 11-28 with L0950/L0957 waiting). Only after the newest line is "nudge_idle_min" (default 5)
     minutes old, and at most twice per newest line, the second time an hour after the first."""
     inbox = send.home() / "inbox" / (name + ".md")
@@ -309,8 +309,8 @@ def stuck(now):
     line of it is older than stuck_min (60): no place under the cap, a wake limit, a start that failed; (2) a
     running topic with such a line whose transcript has not moved for stuck_min; (3) what local/tick_check.py
     reports (local_checks). One notice per topic or key per stuck_repeat_hours (2). Only files and `claude agents`
-    are read; Claude is called (one courier push) only when something is stuck. On 2026-11-28 kiki, career,
-    course-3ir and course-animal waited from 19:12-22:09 to past 01:00 with requests in their inboxes while six
+    are read; Claude is called (one courier push) only when something is stuck. On 2026-11-28 four topics
+    waited from 19:12-22:09 to past 01:00 with requests in their inboxes while six
     topics held every place; the tick wrote a CAP line every two minutes and the user found it himself."""
     c = session.cfg()
     if c.get("routing") != "live" and not session.dry():
@@ -623,7 +623,7 @@ def report(now):
             prev = {"item": its, "at": prev}
         # once reported, an item is told again only when the item itself changed or after a day: the
         # topic's transcript moves with any other work, which re-reported the same items within the hour
-        # (kiki, 4 items twice, 11-26)
+        # (one topic, 4 items twice, 11-26)
         if isinstance(prev, dict) and prev.get("item") == its and now.timestamp() - float(prev.get("at", 0)) < repeat:
             continue
         notes.append("Handed to %s, which stopped working at %s without closing it: %s %s"

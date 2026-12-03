@@ -29,7 +29,7 @@ Size = the input of the session's last reply (input + cache read + cache creatio
 config.json: "handover_tokens" (default 150000), "handover_wait_min" (default 15, `run` only), "handover_per_tick"
 (default 1: replacements per tick), "handover_min_age_min" (default 60: a session whose process started less than
 this ago is not asked for its hand-over; a fresh one reads its task.md and files and works, and was renewed again
-13-20 minutes after its start, grad-tw three times in 40 minutes on 2026-11-28; above the threshold before that,
+13-20 minutes after its start, one topic three times in 40 minutes on 2026-11-28; above the threshold before that,
 Claude Code's own compaction keeps it going without a stop).
 A stopped conversation counts too (the supervisor stops a finished session's process after about an
 hour): it is woken with the hand-over request as its message, then replaced as above.
@@ -147,7 +147,7 @@ OUTFILE = re.compile(r"(?:output_file: |Output is being written to: )(\S+?\.outp
 def running_work(path):
     """Background work the conversation started and has not heard back from: an Agent run in the
     background, a command moved to the background, a workflow. [(id, output file or "", start time)].
-    A conversation replaced while these run loses their results (career 11-26, three times)."""
+    A conversation replaced while these run loses their results (one topic 11-26, three times)."""
     started, done = {}, set()
     try:
         fh = open(path, encoding="utf-8", errors="replace")
@@ -332,7 +332,7 @@ def replace(name, old):
              % (old["id"], old["sessionId"], out.name))
     # the old one was stopped with `claude stop`, not session.stop(): if this tick had resumed it a moment
     # ago it is still in _OPENED, and open_session answered "running (started a moment ago)" without starting
-    # anything - grad-tw, entry and course-3ir were left with no conversation at 22:07 on 2026-11-27
+    # anything - two topics and the entry were left with no conversation at 22:07 on 2026-11-27
     session._OPENED.discard(name)
     rc = session.open_session(name, first, replace_ok=True, fresh=True)
     new = None
@@ -343,7 +343,7 @@ def replace(name, old):
         time.sleep(2)
     if rc != 0 or not new:
         # an unticked inbox line is what makes the tick start a topic again; without it the topic stayed
-        # off until new work arrived (grad-tw, hot, 22:07-22:1x 2026-11-27)
+        # off until new work arrived (a hot topic, 22:07-22:1x 2026-11-27)
         if name != "entry":
             send.deliver(name, "Your renewal did not start a new conversation. " + first, "RENEW")
         return "RENEW-FAILED: %s stopped, the new one did not start (its work waits in task.md and the inbox)" % name
@@ -449,7 +449,7 @@ def due(now=None):
 
 def flag_large(flags, rows, now):
     """The hook flags a long conversation only when a prompt arrives; one that keeps working on its own
-    tools and wake-ups was never flagged (otto at 248k, 11-26). The tick flags every running background
+    tools and wake-ups was never flagged (one at 248k, 11-26). The tick flags every running background
     session above the threshold and asks it for the hand-over."""
     out, limit = [], threshold()
     for r in rows:
@@ -500,7 +500,7 @@ def check_all():
 def ask(name, r, now=None):
     """Ask NAME for its hand-over and flag it; the alarm tick (due) replaces it once task.md is written.
     The daily check used to call run(), which waits up to handover_wait_min (15) for each long session in
-    turn inside the tick: with contest, grad-tw, kiki, course-3ir, maintenance and career long at 21:30 on
+    turn inside the tick: with six topics long at 21:30 on
     2026-11-27, the tick logged nothing from 21:31 to 22:07 (no alarms, no dispatch, no starts)."""
     now = now or time.time()
     if r["alive"] and r["status"] == "busy":
