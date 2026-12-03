@@ -2,7 +2,7 @@
 
 [繁體中文](zh-TW/安全與資料.md) · [Back to the README](../README.md)
 
-The fifteen safety checks and where your data lives.
+The sixteen safety checks and where your data lives.
 
 ## The safety checks
 
