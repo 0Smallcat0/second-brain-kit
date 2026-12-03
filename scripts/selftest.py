@@ -1101,7 +1101,7 @@ def v8_tests(tmp, cfg):
         return '"deny"' in out
     refused = [r'''python - <<'EOF'
 p = "C:\\Users\\x\\a.txt"
-EOF''', r'''python -X utf8 -c "open('D:\\second_brain\\a.md')"''', r'''cat > t.py <<'EOF'
+EOF''', r'''python -X utf8 -c "open('D:\\notes\\a.md')"''', r'''cat > t.py <<'EOF'
 print("D:\\_ai\\fourbar")
 EOF''', r'''cat <<'EOF' | python3 -
 s = 'C:\Users\x'
@@ -1113,7 +1113,7 @@ p = r"C:\Users\x\a.txt"
 EOF''', r'''git commit -m "$(cat <<'EOF'
 fix "C:\Users\x" path
 EOF
-)"''', r'''python x.py "C:\Users\a" --out "D:\second_brain\b.md"''', r'''python - <<'EOF'
+)"''', r'''python x.py "C:\Users\a" --out "D:\notes\b.md"''', r'''python - <<'EOF'
 print("menu e:\n  x")
 EOF''', r'''python - <<'EOF'
 p = "D:\\\\contests\\\\a.json"
