@@ -1866,6 +1866,9 @@ def main():
         check("reinject: both user messages come back", "tidy my notes" in ctx and "rename the folder" in ctx, out)
         check("reinject: meta and system text left out", "meta noise" not in ctx and "injected" not in ctx, ctx)
         check("reinject: full list saved", (home / "requests" / "s1.md").exists())
+        rc, out, _ = run([H / "requests_reinject.py"], {"transcript_path": str(t2), "session_id": "s1", "source": "compact",
+                                                        "hook_event_name": "SessionStart", "agent_id": "ab12"}, env)
+        check("reinject: a subagent's compaction gets none of the main conversation's messages", out.strip() == "", out)
 
         # ---- vault + read_whole + vault_guard ----
         (vault / "20-29 學習" / "21 課程").mkdir(parents=True)
