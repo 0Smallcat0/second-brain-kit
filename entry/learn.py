@@ -58,6 +58,9 @@ DEFAULT_BUDGET = 25
 LINE = re.compile(r"^-\s*(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(.+)$")
 CORR = {"糾正", "correction", "corrected"}
 GOOD = {"做對", "confirmed", "confirm"}
+# A line the AI writes about a mistake nobody pointed out must be told apart from the user's words: counts read it.
+SELF_NOTE = re.compile(r"^(?:[（(][^）)]{0,40}?(?:自己發現|本人沒(?:有)?(?:糾正|評|說|提)|本人未(?:評|糾正|提)|self-found|AI self)"
+                       r"|(?:AI ?)?自己發現[：:，,]|(?:AI )?self-found[:,])", re.I)
 STARTER_TAGS = ("（來自原作者，可刪）", "(from the original author; delete if you like)")
 LOG_MAX = 36000   # notes lint warns over 40,000 characters (a real note passed it 2026-12-03, 8 days of lines)
 LOG_KEEP = 24000  # rotate down to about this many
@@ -373,6 +376,8 @@ def add(kind, what, said, today=None):
         sys.exit("kind: correction (糾正) or confirmed (做對)")
     kind = ("糾正" if zh else "correction") if k in CORR else ("做對" if zh else "confirmed")
     said = " ".join(said.strip().strip("「」\"").split())
+    if SELF_NOTE.search(said) and "非本人原話" not in said and "not the user's words" not in said:
+        said = ("（非本人原話）" if zh else "(not the user's words) ") + said
     old = hook_quote(said, today)
     if old:  # a hook's quote of older words, not a new correction from the user (2026-12-03: two such lines)
         said = ("（hook 引的 %s 原話，不是新話）" if zh else "(a hook's quote of the user's words of %s, not new) ") % old + said
