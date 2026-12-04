@@ -448,6 +448,95 @@ def due(now=None):
     return "; ".join(out)
 
 
+STICKY_REFUSAL = ("reasoning_extraction",)
+REFUSED = "refusal_renew.json"
+
+
+def last_refusal(path, chunk=1 << 18):
+    """The refusal category when the conversation's last assistant record is an API refusal of a kind that
+    repeats on every later turn, else "". On 12-02 the entry put a visible "Thinking: ..." text into a
+    reply; every reply after it was refused (reasoning_extraction) and the user's next question got no answer
+    until another session renewed it by hand (two topics the same way on 11-30 and 12-01)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - chunk))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError):
+        return ""
+    for line in reversed(lines):
+        if '"assistant"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if rec.get("type") != "assistant":
+            continue
+        sd = (rec.get("message") or {}).get("stop_details") or {}
+        cat = sd.get("category") if sd.get("type") == "refusal" else ""
+        return cat if cat in STICKY_REFUSAL else ""
+    return ""
+
+
+def _strip_leak(out):
+    """Drop the leaked reasoning text and the refusal notices from the words file the fresh one reads."""
+    p = Path(out)
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    keep = [l for l in lines if not l.startswith("- Thinking:") and "reasoning_extraction" not in l
+            and not l.startswith("- API Error:")]
+    p.write_text("\n".join(keep) + "\n", encoding="utf-8")
+
+
+def refused(now=None):
+    """Renew every running session (the entry too) whose last reply was a sticky refusal: it cannot answer
+    anything any more, so the hand-over request would be refused as well; its words and task.md carry over.
+    At most once per session per config "refusal_renew_min" (default 60)."""
+    now = now or time.time()
+    try:
+        done = json.loads((send.home() / "state" / REFUSED).read_text(encoding="utf-8"))
+    except Exception:
+        done = {}
+    gap = float(session.cfg().get("refusal_renew_min", 60)) * 60
+    out = []
+    for r in session.rows_all():
+        if not r["alive"] or r["status"] == "busy" or (r.get("kind") and r["kind"] != "background"):
+            continue
+        src = transcript(r["sessionId"])
+        cat = last_refusal(src) if src else ""
+        if not cat:
+            continue
+        name = r["name"]
+        if now - float(done.get(name, 0)) < gap:
+            out.append("%s: refused (%s) again within %d min of its renewal, left for the entry" % (name, cat, gap // 60))
+            continue
+        if session.dry():
+            out.append("RENEWED (dry run): %s, last reply refused (%s)" % (name, cat))
+            continue
+        done[name] = now
+        try:
+            (send.home() / "state" / REFUSED).write_text(json.dumps(done, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+        orig = globals()["words"]
+        try:
+            globals()["words"] = lambda s, o, replies=20: (orig(s, o, replies), _strip_leak(o))[0]
+            lost = carry_dropped(name)
+            res = with_lost(replace(name, r), lost)
+        finally:
+            globals()["words"] = orig
+        unflag(name)
+        send.deliver(name, "You were renewed by the alarm tick because the earlier conversation %s was refused by "
+                     "the API (%s) on every reply. Its last visible text likely copied its reasoning (e.g. a "
+                     "'Thinking:' label): keep visible text to plain status lines. Answer anything in its words "
+                     "file that got no reply." % (r["id"], cat), "ALARM")
+        out.append(res + " (last reply refused: %s)" % cat)
+    return "; ".join(out)
+
+
 def flag_large(flags, rows, now):
     """The hook flags a long conversation only when a prompt arrives; one that keeps working on its own
     tools and wake-ups was never flagged (one at 248k, 11-26). The tick flags every running background

@@ -1455,6 +1455,60 @@ def slim_tests(tmp):
           and 'if to == "slim"' in asrc and "slim.daily(now)" in asrc, "")
 
 
+def refusal_tests(tmp):
+    """entry/handover.py refused(): a session whose last reply the API refused for a reason that repeats on every
+    later turn (reasoning_extraction) is renewed by the alarm tick; any other last reply leaves it alone."""
+    hr = tmp / "refusalhome"
+    (hr / "state").mkdir(parents=True)
+
+    def asst(text, refusal=None):
+        m = {"role": "assistant", "content": [{"type": "text", "text": text}]}
+        if refusal:
+            m["stop_details"] = {"type": "refusal", "category": refusal}
+        return {"type": "assistant", "message": m}
+
+    stuck, fine, other = tmp / "ref_stuck.jsonl", tmp / "ref_fine.jsonl", tmp / "ref_other.jsonl"
+    jl(stuck, [user("q"), asst("Thinking: ..."), asst("", "reasoning_extraction"), user("again?")])
+    jl(fine, [user("q"), asst("", "reasoning_extraction"), user("again"), asst("answered")])
+    jl(other, [user("q"), asst("", "some_other_category")])
+    words = tmp / "ref_words.md"
+    words.write_text("- keep this line\n- Thinking: leaked reasoning\n- API Error: refused\n"
+                     "- note about reasoning_extraction\n- keep too\n", encoding="utf-8")
+    code = ("import sys, json, time; sys.path.insert(0, %r); import handover, session\n"
+            "paths = {'s1': %r, 's2': %r}\n"
+            "session.rows_all = lambda: [dict(name='stuck', sessionId='s1', alive=True, status='idle', kind='background', id='s1'),\n"
+            "    dict(name='fine', sessionId='s2', alive=True, status='idle', kind='background', id='s2'),\n"
+            "    dict(name='busy', sessionId='s1', alive=True, status='busy', kind='background', id='s3')]\n"
+            "handover.transcript = lambda sid: paths.get(sid)\n"
+            "session.dry = lambda: True\n"
+            "a = [handover.last_refusal(%r), handover.last_refusal(%r), handover.last_refusal(%r)]\n"
+            "handover._strip_leak(%r)\n"
+            "first = handover.refused(1000000.0)\n"
+            "open(%r, 'w').write(json.dumps({'stuck': 1000000.0}))\n"
+            "again = handover.refused(1000000.0 + 600)\n"
+            "print(json.dumps([a, first, again]))"
+            % (str(KIT / "entry"), str(stuck), str(fine), str(stuck), str(fine), str(other), str(words),
+               str(hr / "state" / "refusal_renew.json")))
+    rc, out, err = run(["-c", code], env={"SBK_HOME": str(hr)})
+    try:
+        a, first, again = json.loads(out.strip().splitlines()[-1])
+    except Exception:
+        a, first, again = [], "", ""
+    check("refused: only a last reply refused as reasoning_extraction counts (answered later or another category: no)",
+          a == ["reasoning_extraction", "", ""], out + err)
+    check("refused: the tick renews the idle session stuck on it, not the answered one nor a busy one; "
+          "within refusal_renew_min of its renewal it is left for the entry",
+          "RENEWED (dry run): stuck" in first and "fine" not in first and "busy" not in first
+          and "again within 60 min" in again and "RENEWED" not in again, out + err)
+    w = words.read_text(encoding="utf-8")
+    check("refused: the words file the fresh one reads loses the leaked reasoning and the refusal notices",
+          "keep this line" in w and "keep too" in w and "Thinking:" not in w and "API Error" not in w
+          and "reasoning_extraction" not in w, w)
+    asrc = (KIT / "entry" / "alarm.py").read_text(encoding="utf-8")
+    check("refused: the alarm tick calls handover.refused() before handover.due()",
+          0 < asrc.index("handover.refused(now.timestamp())") < asrc.index("handover.due(now.timestamp())"), "")
+
+
 def main():
     keep = "--keep" in sys.argv
     tmp = Path(tempfile.mkdtemp(prefix="sbk-selftest-"))
@@ -3455,6 +3509,7 @@ def main():
         learn_loop_tests(tmp, cfg)
         v8_tests(tmp, cfg)
         slim_tests(tmp)
+        refusal_tests(tmp)
 
         # ---- vault tools ----
         rc, out, _ = run([KIT / "scripts" / "gen_jdex.py", "--root", vault], env=env)

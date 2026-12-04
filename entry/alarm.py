@@ -687,6 +687,9 @@ def tick(now):
         print("report: %d line(s) sent to the entry" % told.count("\n- "))
     if session.cfg().get("routing") == "live" or (send.home() / "state" / "handover_due.json").exists():
         import handover  # also flags running sessions above the hand-over size (no prompt needed)
+        dead = handover.refused(now.timestamp())  # a session the API refuses on every reply (12-02)
+        if dead:
+            print("refused: " + dead)
         res = handover.due(now.timestamp())
         if res:
             print("handover: " + res)
