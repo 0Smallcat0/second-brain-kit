@@ -136,6 +136,17 @@
             "onFailure": "continue"
           }
         ]
+      },
+      {
+        "matcher": "WebFetch|mcp__terminal__run_in_terminal",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" read_whole.py",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
       }
     ],
     "PostToolUse": [

@@ -935,6 +935,76 @@ def v8_tests(tmp, cfg):
         rc, out, _ = run([H / "read_whole.py"], {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": cmd}}, env)
         check("read_whole: only a note in the vault is refused: '%s' in %s %s" % (cmd[-60:], cwd.name, "denied" if expect else "allowed"),
               ('"permissionDecision": "deny"' in out) == expect, out)
+    # fragment reads an older copy of this hook caught and this one let through (replayed on 14 days of real calls):
+    # a grep with an empty pattern prints the whole note; a cd with a redirect still moves; && and || inside awk's
+    # quotes; an index into Get-Content's lines; cut -c; and the desktop app's terminal tool, whose cwd is in its input
+    for tn, cwd, cmd, expect in [
+        ("Bash", v, "grep -n '' x.md | sed -n 20,40p", True),
+        ("Bash", hm, 'cd "%s" 2>/dev/null && sed -n 1,60p "%s"' % (nt.parent.as_posix(), nt.name), True),
+        ("Bash", v, "awk 'NR>=10 && NR<=20' x.md", True),
+        ("Bash", v, "awk 'NR==3 || NR==9' x.md", True),
+        ("PowerShell", v, "(Get-Content 'x.md')[3..9]", True),
+        ("PowerShell", v, "$t = (Get-Content -Encoding UTF8 'x.md')[3]", True),
+        ("Bash", v, "cut -c1-200 x.md", True),
+        ("mcp__terminal__run_in_terminal", hm, "head -5 x.md", True),
+        ("Bash", v, "grep -n y x.md | cut -c1-200", False),
+        ("Bash", v, "sed -n 29p x.md | grep -o 'y.{0,30}'", False),
+        ("Bash", v, "grep -c '' x.md", False),
+        ("Bash", v, "ls *.md | cut -c1-50", False),
+        ("Bash", v, "python - <<'X'\nprint(open('x.md').read()[:300])\nX\necho done", False),
+        ("Bash", hm, 'D="%s"; grep -n "" "$D/x.md" | tail -40' % v.as_posix(), True),
+        # and what the first version of this port caught by mistake on the same replay
+        ("PowerShell", v, "cd \"%s\"; foreach($f in 'a','b'){ (Get-Content \"$f.md\" -TotalCount 12) }" % hm, False),
+        ("Bash", v, 'cd "$X/tmp"; claude -p "$(cat probe.md)" 2>&1 | tail -30', False),
+        ("Bash", v, 'cd "%s"; for u in a b; do n=d_$(echo $u|md5sum|cut -c1-6).md; done' % hm.as_posix(), False),
+        ("Bash", hm, 'cd "%s" && f=$(ls x >/dev/null 2>&1; grep -rl "^" --include="*.md" . | head -1)' % v.as_posix(), False),
+        # ...and the second: a cd to a folder it cannot know, a file through a variable the command set outside the vault
+        ("Bash", v, 'cd "$X/tmp"; sed -n \'3p;19,25p\' y.md | cut -c1-700', False),
+        ("Bash", v, 'S="%s"; cat $S/y.md | cut -c1-900' % hm.as_posix(), False),
+        # a variable the command set that points into the vault still counts
+        ("Bash", hm, 'D="%s"; cd "$D"; sed -n 1,9p x.md' % v.as_posix(), True),
+        ("Bash", hm, 'N="%s/x.md"; head -5 "$N"' % v.as_posix(), True),
+    ]:
+        inp = {"command": cmd}
+        if tn.startswith("mcp__"):
+            inp["cwd"] = str(v)
+        rc, out, _ = run([H / "read_whole.py"], {"tool_name": tn, "cwd": str(cwd), "tool_input": inp}, env)
+        check("read_whole: fragment read '%s' (%s) %s" % (cmd[-60:], tn, "denied" if expect else "allowed"),
+              ('"permissionDecision": "deny"' in out) == expect, out)
+    # WebFetch returns a small model's summary; asked for a page's exact words it is refused only when defuddle is
+    # there to do it instead (a PDF is left alone)
+    fb = base / "fakebin"
+    fb.mkdir(exist_ok=True)
+    (fb / "defuddle.cmd").write_text("@echo off\n", encoding="utf-8")
+    (fb / "defuddle").write_text("#!/bin/sh\n", encoding="utf-8")
+    os.chmod(fb / "defuddle", 0o755)
+    nob = base / "emptybin"
+    nob.mkdir(exist_ok=True)
+    for path, prompt, url, expect in [
+        (fb, "請逐字列出規則原文", "https://example.org/rules", True),
+        (fb, "Give the verbatim text of section 3", "https://example.org/rules", True),
+        (fb, "summarize the rules", "https://example.org/rules", False),
+        (fb, "give the verbatim text", "https://example.org/a.pdf", False),
+        (nob, "請逐字列出規則原文", "https://example.org/rules", False),
+    ]:
+        rc, out, _ = run([H / "read_whole.py"], {"tool_name": "WebFetch", "cwd": str(v),
+                                                 "tool_input": {"url": url, "prompt": prompt}}, dict(env, PATH=str(path)))
+        check("read_whole: WebFetch '%s' %s %s defuddle: %s" % (prompt, url[-8:], "with" if path == fb else "without",
+                                                              "denied" if expect else "allowed"),
+              ('"permissionDecision": "deny"' in out) == expect, out)
+    # ...but a subagent without a shell has no other way to the page (14 days here: 479 such calls by web-fetch,
+    # claude-code-guide and an agent whose tools are Read, Grep, Glob, WebFetch)
+    agd = base / "cc" / "agents"
+    agd.mkdir(parents=True, exist_ok=True)
+    (agd / "checker.md").write_text("---\nname: checker\ndescription: d\ntools: Read, Grep, Glob, WebFetch\n---\nx\n", encoding="utf-8")
+    (agd / "digger.md").write_text("---\nname: digger\ndescription: d\ntools: WebFetch, Bash, Read\n---\nx\n", encoding="utf-8")
+    for agent, expect in [("web-fetch", False), ("checker", False), ("no-such-agent", False), ("digger", True),
+                          ("general-purpose", True)]:
+        rc, out, _ = run([H / "read_whole.py"], {"tool_name": "WebFetch", "cwd": str(v), "agent_type": agent,
+                                                 "tool_input": {"url": "https://example.org/rules", "prompt": "請逐字列出規則原文"}},
+                         dict(env, PATH=str(fb)))
+        check("read_whole: WebFetch for the exact words from subagent '%s' %s" % (agent, "denied" if expect else "allowed"),
+              ('"permissionDecision": "deny"' in out) == expect, out)
     for cwd, expect in [(hm / "entry", False), (hm, True)]:
         rc, out, err = run([H / "read_whole.py"], {"hook_event_name": "PostToolUse", "tool_name": "Read", "cwd": str(cwd),
                                                    "tool_input": {"file_path": str(lg), "offset": 300, "limit": 40}}, env)
