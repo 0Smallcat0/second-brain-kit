@@ -3,9 +3,11 @@
 
     alarm.py --tick [--now 2000-01-31T21:05]   fire what is due (run this every 5 minutes)
     alarm.py --loop [--every 300]              stay running and tick every N seconds (see below)
-    alarm.py --list                            show rows, last fired, next due
+    alarm.py --list [TO]                       show rows, last fired, next due (with TO: only that target's
+                                            rows, text in full)
     alarm.py --fire A01                        fire one row now
-    alarm.py --prune                           delete one-time rows that already fired
+    alarm.py --prune                           delete one-time rows that already fired (the daily "slim" row
+                                            runs it too)
     alarm.py --add "WHEN" TO "TEXT"            add a row with the next free A-id (taken under a lock, so two
                                             sessions adding at once never get the same id); prints the id
 
@@ -158,9 +160,9 @@ def fire(row, late=False, now=None):
     if to == "handover":
         import handover
         return handover.check_all()
-    if to == "slim":  # old ticked inbox lines and Closed lines to archive files (slim.py)
+    if to == "slim":  # old ticked inbox lines and Closed lines to archive files (slim.py), fired one-time rows
         import slim
-        return slim.daily(now)
+        return slim.daily(now) + "; " + prune(now)
     if to == "entry":
         mark = "[alarm %s]" % row["id"]
         with ledger.locked():
@@ -702,13 +704,17 @@ def tick(now):
         print("WARNING: %d alarm rows. Alarms multiply; delete the ones nobody acts on." % len(rows))
 
 
-def listing(now):
+def listing(now, to=None):
+    """All rows with their text cut to 50 characters, or one target's rows in full (a topic finds its own
+    rows without opening the whole table)."""
     st = load_state()
     rows = read_rows()
+    if to:
+        rows = [r for r in rows if r["to"] == to]
     for row in rows:
         res = due_time(row["when"], now)
         print("%-4s %-24s -> %-10s last=%s  %s" % (row["id"], row["when"], row["to"],
-                                                 st.get(row["id"], "never"), row["text"][:50]))
+                                                 st.get(row["id"], "never"), row["text"] if to else row["text"][:50]))
         if not res:
             print("     ^ cannot read the schedule")
     print("%d rows" % len(rows))
@@ -737,7 +743,9 @@ def add(when, to, text, now):
     with ledger.locked():
         p = alarms_file()
         lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
-        nums = [int(r["id"][1:]) for r in read_rows() if r["id"][:1] == "A" and r["id"][1:].isdigit()]
+        # ids in the fired state count too: a pruned row's id given out again would carry its old fired time
+        ids = [r["id"] for r in read_rows()] + list(load_state())
+        nums = [int(i[1:]) for i in ids if i[:1] == "A" and i[1:].isdigit()]
         rid = "A%02d" % (max(nums, default=0) + 1)
         row = "| %s | %s | %s | %s |" % (rid, when.strip(), to.strip(), " ".join(text.split()))
         last = max((i for i, ln in enumerate(lines) if ln.strip().startswith("|")), default=None)
@@ -751,19 +759,26 @@ def add(when, to, text, now):
 
 
 def prune(now):
-    st = load_state()
-    p = alarms_file()
-    keep, dropped = [], 0
-    for line in p.read_text(encoding="utf-8").splitlines():
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if line.strip().startswith("|") and len(cells) >= 4 and cells[1].lower().startswith("once"):
-            res = due_time(cells[1], now)
-            if res and st.get(cells[0]) == res[0].strftime("%Y-%m-%dT%H:%M"):
-                dropped += 1
-                continue
-        keep.append(line)
-    p.write_text("\n".join(keep) + "\n", encoding="utf-8")
-    print("removed %d fired one-time rows" % dropped)
+    """Delete one-time rows that already fired (the inbox line and logs/alarm.log keep the record). Sessions
+    read the table to add or find rows; left alone it grew to 194 rows, 105 KB, about 75k characters for each
+    whole read. Under the same lock as add(), so a row added meanwhile is not lost."""
+    with ledger.locked():
+        st = load_state()
+        p = alarms_file()
+        if not p.exists():
+            return "removed 0 fired one-time rows"
+        keep, dropped = [], 0
+        for line in p.read_text(encoding="utf-8").splitlines():
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if line.strip().startswith("|") and len(cells) >= 4 and cells[1].lower().startswith("once"):
+                res = due_time(cells[1], now)
+                if res and st.get(cells[0]) == res[0].strftime("%Y-%m-%dT%H:%M"):
+                    dropped += 1
+                    continue
+            keep.append(line)
+        if dropped:
+            p.write_text("\n".join(keep) + "\n", encoding="utf-8")
+    return "removed %d fired one-time rows" % dropped
 
 
 def loop(every):
@@ -812,9 +827,10 @@ def main():
     elif "--tick" in a:
         tick(now)
     elif "--list" in a:
-        listing(now)
+        i = a.index("--list")
+        listing(now, a[i + 1] if len(a) > i + 1 and not a[i + 1].startswith("--") else None)
     elif "--prune" in a:
-        prune(now)
+        print(prune(now))
     elif "--add" in a:
         i = a.index("--add")
         if len(a) < i + 4:
