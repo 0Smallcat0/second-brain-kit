@@ -1378,6 +1378,27 @@ EOF''']
           all(("parallel %d" % i) in txt for i in range(6)) and txt.count("| open |") == 9, txt[-400:])
     check("v8 item 24: a line the item pattern does not match survives the save", "A note somebody typed here by hand" in txt, txt[-300:])
 
+    # ---- <SBK_HOME>/local/goal_check.py may refuse a tracker or dispatch text ----
+    hg = tmp / "goalhome"
+    (hg / "local").mkdir(parents=True)
+    (hg / "managers" / "t").mkdir(parents=True)
+    eg = dict(env, SBK_HOME=str(hg))
+    (hg / "local" / "goal_check.py").write_text("import sys\nif 'forbidden-word' in sys.stdin.read():\n    print('refused: say it differently')\n",
+                                                encoding="utf-8")
+    rc, out, err = run([E / "ledger.py", "add", "a forbidden-word goal"], env=eg)
+    check("goal check: ledger.py add stops with the check's words and writes nothing",
+          rc != 0 and "refused: say it differently" in err and not (hg / "ledger.md").exists(), out + err)
+    rc, out, err = run([E / "ledger.py", "add", "a plain goal"], env=eg)
+    check("goal check: a text the check says nothing about is added", rc == 0 and "L0001" in out, out + err)
+    rc, out, err = run([E / "ledger.py", "edit", "L0001", "now with a forbidden-word"], env=eg)
+    check("goal check: ledger.py edit is checked too", rc != 0 and "refused" in err, out + err)
+    rc, out, err = run([E / "send.py", "t", "do the forbidden-word thing"], env=eg)
+    check("goal check: send.py refuses it and nothing reaches the inbox",
+          rc != 0 and "refused" in err and not (hg / "inbox" / "t.md").exists(), out + err)
+    (hg / "local" / "goal_check.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
+    rc, out, err = run([E / "ledger.py", "add", "a forbidden-word goal"], env=eg)
+    check("goal check: a check that fails lets the text pass", rc == 0, out + err)
+
     # ---- item 25: Ultra ----
     check("v8 item 25: SETUP question 5 and the plan table have Ultra (an Ultra subscriber got the Pro values)",
           "Pro, Max, Ultra, Team" in se and "| Ultra, Team, Enterprise or higher |" in se, "")
