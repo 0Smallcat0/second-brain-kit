@@ -61,6 +61,7 @@ Where no scheduled task can be registered (no administrator rights, or a policy 
 one loop runs per SBK_HOME: a second one sees <SBK_HOME>/state/tick-loop.json and exits.
 """
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -546,8 +547,11 @@ def owner_words(now):
 def keep_entry(now):
     """config.json "keep_entry": true (live routing): the entry is the conversation the user talks to, also
     from another device, and the supervisor may stop an idle one (low memory, a restart of the computer).
-    When no entry is running, the tick starts it again; the stopped conversation continues. At most one
-    try every 10 minutes, outside the daily wake limit (that limit is for scheduled work)."""
+    When no entry is running, the tick starts it again; the stopped conversation continues. With something
+    new for it (an unticked inbox line, an alarm for it fired since the last start, the user's words waiting,
+    a stuck or report note) at most one try every 10 minutes; with nothing new one every config
+    "keep_entry_idle_min" (default 60) minutes: each start replays the whole conversation (12-06: four in 40
+    minutes with nothing new, on an account at 96%). Outside the daily wake limit (that is for scheduled work)."""
     c = session.cfg()
     if not c.get("keep_entry") or (c.get("routing") != "live" and not session.dry()):
         return ""
@@ -555,19 +559,62 @@ def keep_entry(now):
         return ""
     mark = send.home() / "state" / "keep-entry.json"
     try:
-        last = datetime.datetime.strptime(json.loads(mark.read_text(encoding="utf-8"))["last"], "%Y-%m-%dT%H:%M")
+        rec = json.loads(mark.read_text(encoding="utf-8"))
+        last = datetime.datetime.strptime(rec["last"], "%Y-%m-%dT%H:%M")
     except Exception:
-        last = None
+        rec, last = {}, None
     if last and abs(now - last) < datetime.timedelta(minutes=10):
+        return ""
+
+    note = [""]
+
+    def news():
+        if session.unticked("entry"):
+            return "inbox line"
+        since = str(rec.get("at") or rec.get("last") or "")  # "at": the clock the tracker stamps its items with
+        if any(i[1] == "open" and i[3].startswith("[alarm ") and i[2] > since for i in ledger.load()[1]):
+            return "alarm"  # fire() only writes the tracker item while the entry is not running
+        try:
+            if json.loads(owner_words_file().read_text(encoding="utf-8")).get("pending"):
+                return "user's words"
+        except Exception:
+            pass
+        # stuck() and report() push only to a running entry: run them as if it ran, with a push that sends
+        # nothing and says so, so that nothing is marked as told and the tick's own calls still find it all
+        global local_checks
+        checks = local_checks(now)
+        local_checks = lambda _now: checks  # once per tick: this computer's check also closes browser tabs
+        said, real = [], (session.find, session.push)
+        session.find = lambda n, rows=None: {"name": n} if n == "entry" else real[0](n, rows)
+        session.push = lambda n, text, rows=None: bool(said.append(text))
+        try:
+            stuck(now)
+            report(now)
+        finally:
+            session.find, session.push = real
+        if not said:
+            return ""
+        # the fake push marks nothing as told, so the same note comes back every tick: it is new only when its text changed
+        note[0] = hashlib.md5("\n".join(said).encode("utf-8")).hexdigest()
+        return "stuck or report note" if note[0] != rec.get("note") else ""
+
+    why = ""
+    try:
+        why = news()
+    except Exception as e:
+        print("entry: cannot tell whether something is new (%r)" % (e,))
+    idle = float(c.get("keep_entry_idle_min", 60))
+    if not why and last and abs(now - last) < datetime.timedelta(minutes=idle):
         return ""
     try:
         mark.parent.mkdir(parents=True, exist_ok=True)
-        mark.write_text(json.dumps({"last": now.strftime("%Y-%m-%dT%H:%M")}), encoding="utf-8")
+        mark.write_text(json.dumps({"last": now.strftime("%Y-%m-%dT%H:%M"), "at": ledger.now(), "note": note[0] or rec.get("note", "")}), encoding="utf-8")
     except Exception:
         pass
     rc = session.open_session("entry", "Started again by the alarm tick: the entry was not running. "
                                        "Read task.md and the tracker (status.py) and carry on with what is open.")
-    return "entry: started again" if rc == 0 else "entry: not running and could not be started (rc %s)" % rc
+    why = " (new: %s)" % why if why else " (idle heartbeat)"
+    return ("entry: started again" if rc == 0 else "entry: not running and could not be started (rc %s)" % rc) + why
 
 
 def report_file():

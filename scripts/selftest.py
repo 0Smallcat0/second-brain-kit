@@ -2188,6 +2188,34 @@ def main():
         rc2, out2, err2 = run([A, "--tick", "--now", "2026-12-21T09:22"], env=envl)
         check("keep_entry: the tick starts the entry again when it is not running, outside the daily limit, and not twice within 10 minutes",
               "claude --bg -n entry" in out and "entry: started again" in out and "-n entry" not in out2, out + err + out2 + err2)
+        # keep_entry: a stuck/report note that has not changed is not news (it comes back at every tick)
+        probe = tmp / "keepentry_probe.py"
+        probe.write_text("\n".join([
+            "import datetime, pathlib, sys",
+            "sys.path.insert(0, sys.argv[1])",
+            "import alarm, session, ledger",
+            "home = pathlib.Path(sys.argv[2]); opened = []; note = ['note A']",
+            "alarm.send.home = lambda: home",
+            "session.cfg = lambda: {'keep_entry': True, 'routing': 'live'}",
+            "session.find = lambda n, rows=None: None",
+            "session.unticked = lambda n: False",
+            "session.open_session = lambda n, p: opened.append(n) or 0",
+            "ledger.load = lambda: (None, [])",
+            "alarm.owner_words_file = lambda: home / 'none.json'",
+            "alarm.local_checks = lambda now: None",
+            "alarm.report = lambda now: None",
+            "alarm.stuck = lambda now: session.push('entry', note[0])",
+            "t0 = datetime.datetime(2026, 12, 21, 12, 0); got = []",
+            "for minutes, text in ((0, 'note A'), (12, 'note A'), (25, 'note A'), (30, 'note B'), (45, 'note B'), (95, 'note B')):",
+            "    note[0] = text",
+            "    alarm.keep_entry(t0 + datetime.timedelta(minutes=minutes))",
+            "    got.append(len(opened))",
+            "print(got)"]), encoding="utf-8")
+        kh = tmp / "keepentry-home"
+        kh.mkdir(exist_ok=True)
+        rc, out, err = run([probe, KIT / "entry", kh], env=dict(envl, SBK_HOME=str(kh)))
+        check("keep_entry: an unchanged stuck/report note restarts the entry only at the hourly heartbeat, a changed one at once",
+              "[1, 1, 1, 2, 2, 3]" in out, out + err)
         (hw / "config.json").write_text(json.dumps(dict(tcfg, routing="live", vault=str(vault),
                                                          wake_limits={"per_day": 2, "min_gap_min": 120})), encoding="utf-8")
         rc, out, err = run([A, "--tick", "--now", "2026-12-21T09:30"], env=envl)
