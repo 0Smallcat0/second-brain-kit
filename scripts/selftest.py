@@ -2697,6 +2697,26 @@ def main():
         check("courier: a failed push names the run's own reason (result text, else its last words), one line",
               out.splitlines()[:3] == ["You've hit your weekly limit · resets 8am (Asia/Taipei)", "ERROR: no session", "''"],
               out + err)
+        # a report no push carried is kept for the entry as one open tracker item (it was written nowhere)
+        hk = hw / "keep-note"
+        hk.mkdir(exist_ok=True)
+        envk = dict(envl, SBK_HOME=str(hk))
+        stub = ("import sys; sys.path.insert(0, %r); import session; session.cfg=lambda: {'routing': 'live'}; "
+                "session.running=lambda: []; session.push=lambda *a, **k: False; session.open_session=lambda *a, **k: 3; "
+                % str(KIT / "entry"))
+        rc, out, err = run(["-c", stub + "print(session.deliver('entry', 'report one', 'ALARM')); "
+                            "print(session.deliver('entry', 'report one'))"], env=envk)
+        rc2, out2, err2 = run(["-c", stub + "sys.argv=['session.py', 'push', 'entry', 'report two']; session.main()"],
+                              env=envk)
+        led = (hk / "ledger.md").read_text(encoding="utf-8") if (hk / "ledger.md").exists() else ""
+        check("entry report: a failed deliver or push to the entry leaves one open tracker item per text",
+              led.count("[alarm note] report one") == 1 and led.count("[alarm note] report two") == 1 and rc2 == 1
+              and "kept as tracker item" in out and "kept for the entry" in out2, out + err + out2 + err2 + led)
+        rc, out, err = run(["-c", stub + "session.push=lambda *a, **k: True; "
+                            "sys.argv=['session.py', 'push', 'entry', 'report three']; session.main()"], env=envk)
+        led = (hk / "ledger.md").read_text(encoding="utf-8")
+        check("entry report: a push that got through adds no tracker item", rc == 0 and "report three" not in led,
+              out + err + led)
         # names: an existing conversation with an auto title is renamed in its state.json (no rename command exists)
         (hw / "routes.md").write_text("## Names in the session list\n\n| session | shown as |\n|---|---|\n| study | 課｜讀書 |\n",
                                       encoding="utf-8")

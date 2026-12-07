@@ -1327,8 +1327,33 @@ def push_reason(out):
     return " ".join((res or last).split())[:160]
 
 
+def keep_for_entry(text):
+    """A report for the entry that no push carried becomes an open tracker item. The entry reads no inbox
+    file, so without this the words were gone (2026-12-08: a report refused by an account at its weekly
+    limit printed "waits in the inbox" and was written nowhere). "[alarm " makes keep_entry start the entry."""
+    ledger = send.ledger
+    tag = "[alarm note] " + ledger.clean(text)
+    with ledger.locked():
+        head, items = ledger.load()
+        for i in items:
+            if i[3] == tag and i[1] not in ledger.CLOSED:
+                return i[0]
+        lid = "L%04d" % (max([int(i[0][1:]) for i in items] + [0]) + 1)
+        items.append([lid, "open", ledger.now(), tag, ""])
+        ledger.save(head, items)
+    return lid
+
+
 def deliver(name, text, lid=None, scheduled=False, now=None):
-    """Inbox (+ tracker) first, then push into the running session or open it. Returns a short status."""
+    """Inbox (+ tracker) first, then push into the running session or open it. Returns a short status.
+    A note for the entry with no tracker item of its own that did not get through is kept as one."""
+    res = _deliver(name, text, lid, scheduled, now)
+    if name == "entry" and lid in (None, "ALARM") and res not in ("pushed", "opened"):
+        res += "; kept as tracker item " + keep_for_entry(text)
+    return res
+
+
+def _deliver(name, text, lid=None, scheduled=False, now=None):
     now = now or datetime.datetime.now().replace(second=0, microsecond=0)
     ref = None
     if lid is None and name != "entry":
@@ -1882,7 +1907,11 @@ def main():
             rc = 0 if ok else 1
         sys.exit(rc)
     elif cmd == "push" and len(a) >= 3:
-        sys.exit(0 if push(a[1], " ".join(a[2:])) else 1)
+        words = " ".join(a[2:])
+        ok = push(a[1], words)
+        if not ok and a[1] == "entry":
+            print("kept for the entry: tracker item " + keep_for_entry(words))
+        sys.exit(0 if ok else 1)
     elif cmd == "deliver" and len(a) >= 3:
         rest = a[1:]
         lid = None
