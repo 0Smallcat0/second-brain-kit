@@ -348,7 +348,9 @@ def worker(name, row_id, text, now=None):
         args.append("--chrome")
     if c.get("vault"):
         args += ["--add-dir", c["vault"]]
-    args += ["--", "Read %s in full and carry it out to the end. Work autonomously." % brief]
+    prompt = "Read %s in full and carry it out to the end. Work autonomously." % brief
+    note_sent("%s-%s" % (name, row_id), prompt)  # the worker's hooks must not take it for the user typing
+    args += ["--", prompt]
     other = worker_account(w) if not chrome and not codex else None
     env = account_env(child_env(name), str(other) if other else "")  # "" = home, also from a session on another account
     if other or chrome:  # a token or key in the environment would override that login / disable the extension
