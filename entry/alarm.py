@@ -628,9 +628,12 @@ def keep_entry(now, checks=None):
     except Exception:
         rec, last = {}, None
     news = []
+    complete = True
     try:
         lines = (send.home() / "inbox" / "entry.md").read_text(encoding="utf-8").splitlines()
         news.extend(("inbox", line) for line in lines if line.startswith("- [ ]"))
+    except UnicodeDecodeError:
+        complete = False
     except OSError:
         pass
     try:
@@ -639,7 +642,6 @@ def keep_entry(now, checks=None):
     except (OSError, ValueError):
         pass
     stuck(now, news, checks)
-    complete = True
     try:
         items = ledger.load()[1]
         news.extend(("alarm", i[0], i[2]) for i in items if i[1] == "open" and i[3].startswith("[alarm "))
@@ -673,13 +675,14 @@ def keep_entry(now, checks=None):
     if complete:
         seen.intersection_update(keys)
     stamp = now.strftime("%Y-%m-%dT%H:%M")
-    save(stamp, keys, seen)
+    tried = keys.keys() if complete else keys.keys() | attempted
+    save(stamp, tried, seen)
     already_opened = "entry" in session._OPENED
     rc = session.open_session("entry", "Started again by the alarm tick: the entry was not running. "
                                        "Read task.md and the tracker (status.py) and carry on with what is open.")
     started = rc == 0 and not already_opened and "entry" in session._OPENED
     if started and keys.keys() - seen:
-        save(stamp, keys, seen | keys.keys())
+        save(stamp, tried, seen | keys.keys())
     if rc == 0 and not started:
         return "entry: start already pending"
     why = " (new: %s)" % ", ".join(sorted(set(waiting))) if waiting else " (idle heartbeat)"

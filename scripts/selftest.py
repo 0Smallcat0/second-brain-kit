@@ -2806,7 +2806,17 @@ def main():
             "for minute in (5, 10, 15, 20):",
             "    session._OPENED.clear()",
             "    alarm.keep_entry(t0 + datetime.timedelta(minutes=minute))",
-            "print('legacy retry:', attempts)"]), encoding="utf-8")
+            "print('legacy retry:', attempts)",
+            "(home / 'inbox' / 'entry.md').write_bytes(b'- [ ] caf\\xe9\\n')",
+            "items.append(['L0003', 'open', stamp, '[alarm A03] third', ''])",
+            "attempts.clear(); minute = 21; session._OPENED.clear()",
+            "alarm.keep_entry(t0 + datetime.timedelta(minutes=minute))",
+            "print('unreadable inbox:', attempts)",
+            "attempts.clear()",
+            "for minute, data in ((22, b'- [ ] previous'), (23, b'\\xff'), (24, b'- [ ] previous')):",
+            "    (home / 'inbox' / 'entry.md').write_bytes(data)",
+            "    session._OPENED.clear(); alarm.keep_entry(t0 + datetime.timedelta(minutes=minute))",
+            "print('restored inbox:', attempts)"]), encoding="utf-8")
         kh = tmp / "keepentry-home"
         kh.mkdir(exist_ok=True)
         rc, out, err = run([probe, KIT / "entry", kh], env=dict(envl, SBK_HOME=str(kh)))
@@ -2815,6 +2825,8 @@ def main():
         check("keep_entry: failed or pending starts retry and a distinct alarm wakes on its first tick, even with a tied timestamp",
               rc == 0 and "alarm attempts: [0, 10, 20, 21, 22, 23, 24]" in out and "legacy retry: [10]" in out,
               out + err)
+        check("keep_entry: a pending alarm can wake the entry with an undecodable inbox",
+              rc == 0 and "unreadable inbox: [21]" in out and "restored inbox: [22]" in out, out + err)
         (hw / "config.json").write_text(json.dumps(dict(tcfg, routing="live", vault=str(vault),
                                                          wake_limits={"per_day": 2, "min_gap_min": 120})), encoding="utf-8")
         rc, out, err = run([A, "--tick", "--now", "2026-12-21T09:30"], env=envl)
