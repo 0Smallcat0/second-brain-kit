@@ -213,7 +213,17 @@ def is_append_only(path):
     if isinstance(extra, list):
         wanted.update(x for x in extra if isinstance(x, str))
     name = os.path.basename(str(path).replace("\\", "/"))
-    return name in {w for w in wanted if w}
+    if name and name in wanted:
+        return True
+    for w in wanted:
+        if w and os.path.normcase(w) == os.path.normcase(name):
+            # Windows also supports case-sensitive directories. Confirm both spellings name the same file.
+            try:
+                if os.path.samefile(path, os.path.join(os.path.dirname(path), w)):
+                    return True
+            except (OSError, ValueError):
+                pass
+    return False
 
 
 def in_entry(cwd):

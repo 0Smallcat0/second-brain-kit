@@ -1176,6 +1176,8 @@ def v8_tests(tmp, cfg):
     put_cfg(append_only=["log.md"])
     lg = v / "log.md"
     lg.write_text("".join("entry %d\n" % i for i in range(1, 401)), encoding="utf-8")
+    upper = lg.with_name("LOG.MD")
+    upper.touch()
     om = base / "task.md"
     om.write_text("x\n" * 50, encoding="utf-8")
     for cwd, cmd, expect in [
@@ -1183,6 +1185,7 @@ def v8_tests(tmp, cfg):
         (hm / "entry", "sed -n 1,8p task.md && ls %s" % v.as_posix(), False),
         (v, "Select-String -Path log.md -Pattern x | Select-Object -Last 2", False),
         (hm / "entry", 'tail -20 "%s"' % lg.as_posix(), False),
+        (hm / "entry", 'tail -20 "%s"' % upper.as_posix(), os.name != "nt" or not lg.samefile(upper)),
         (hm, 'tail -20 "%s"' % lg.as_posix(), True),
         (hm, 'cd "%s" && head -5 "%s"' % (nt.parent.as_posix(), nt.name), True),
         (hm / "entry", 'head -5 "%s"' % nt.as_posix(), True),
