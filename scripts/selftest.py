@@ -60,7 +60,8 @@ def say(text):
 
 
 def window_close_tests():
-    from unittest.mock import Mock, patch
+    import ctypes
+    from unittest.mock import Mock, call, patch
     sys.path.insert(0, str(KIT / "hooks"))
     import windows_left as wl
 
@@ -78,6 +79,33 @@ def window_close_tests():
         check("windows_left: remaining %s, keep %s, terminate=%s" %
               ([w["title"] for w in remaining], current_keep, expected),
               processes.Process.return_value.terminate.called == expected)
+
+    # Handle 3 shares the process, but owns neither of the other windows.
+    titles = {1: "Editor", 2: "Draft", 3: "Preview"}
+    api = Mock()
+    api.EnumWindows.side_effect = lambda cb, arg: [cb(h, arg) for h in titles]
+    api.IsWindowVisible.return_value = True
+    api.GetWindow.side_effect = lambda h, mode: 1 if h == 2 else 0
+    api.GetAncestor.side_effect = lambda h, mode: 1 if h == 2 else h
+    api.GetWindowTextLengthW.side_effect = lambda h: len(titles[h])
+    api.GetWindowTextW.side_effect = lambda h, buf, size: setattr(buf, "value", titles[h])
+    api.GetWindowThreadProcessId.side_effect = lambda h, pid: setattr(pid._obj, "value", 10)
+    for keep, after_wait, closed, ended in [
+            (["Draft"], ["Draft"], [3], False), ([], ["Draft"], [1, 3], False),
+            ([], [], [1, 3], True)]:
+        processes = Mock()
+        api.PostMessageW.reset_mock()
+        with patch.object(ctypes, "windll", Mock(user32=api), create=True), \
+             patch.object(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, create=True), \
+             patch.dict(sys.modules, {"psutil": processes}), patch.object(wl.time, "sleep"), \
+             patch.object(wl, "kept", return_value=after_wait):
+            wins = [dict(w, sid="session", exe="editor.exe") for w in wl.windows()]
+            targets, _ = wl.pick(wins, "session", keep)
+            wl.close_all(targets)
+        check("windows_left: owned dialog, keep %s then %s, close %s, terminate=%s" %
+              (keep, after_wait, closed, ended),
+              api.PostMessageW.call_args_list == [call(h, 0x0010, 0, 0) for h in closed]
+              and processes.Process.return_value.terminate.called == ended)
 
 
 def guard_regressions(tmp):
