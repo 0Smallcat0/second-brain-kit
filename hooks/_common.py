@@ -80,7 +80,7 @@ def _heartbeat():
 
 def config():
     try:
-        return json.loads((home() / "config.json").read_text(encoding="utf-8"))
+        return json.loads((home() / "config.json").read_text(encoding="utf-8-sig"))
     except Exception:
         return {}
 

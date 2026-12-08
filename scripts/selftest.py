@@ -1910,6 +1910,25 @@ print('stops=' + ','.join(stops))
     check("refused: a status reply quoting an error code retains its independent evidence", evidence in w, w)
 
 
+def config_bom_test(tmp):
+    home = tmp / ".claude" / "bom"
+    home.mkdir(parents=True)
+    path = home / "config.json"
+    cfg = {"routing": "live", "modes": {"usage_warn": "warn"}}
+    path.write_text(json.dumps(cfg), encoding="utf-8-sig")
+    env = {"SBK_HOME": str(home)}
+    rc, route, _ = run(["-c", "import session; print(session.cfg().get('routing'))"],
+                       env=env, cwd=KIT / "entry")
+    usage = json.dumps({"seven_day": {"utilization": 91, "resets_at": "weekly"}})
+    warn_rc, warning, _ = run([KIT / "hooks" / "usage_warn.py"], {"session_id": "bom"},
+                              dict(env, SBK_USAGE_FAKE=usage, SBK_MODE_USAGE_WARN=""))
+    check_rc, _, _ = run([KIT / "entry" / "session.py", "check"], env=env)
+    saved = json.loads(path.read_text(encoding="utf-8-sig"))
+    check("config: sessions and hooks read a UTF-8 BOM and routing checks preserve other settings",
+          rc == warn_rc == check_rc == 0 and route.strip() == "live" and "91%" in warning
+          and saved.get("routing") == "inbox" and saved.get("modes") == cfg["modes"])
+
+
 def session_retire_accounts_test(tmp):
     from unittest.mock import patch
     home = tmp / "retire-accounts"
@@ -2035,6 +2054,7 @@ def main():
         handover_output_paths(tmp)
         inbox_done_pages(tmp)
         window_close_tests()
+        config_bom_test(tmp)
         session_retire_accounts_test(tmp)
         session_stop_failure_test(tmp)
         owner_words_backlog_test(tmp)

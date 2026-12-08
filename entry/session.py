@@ -109,7 +109,7 @@ INBOUND = '{"crossSessionInbound":"accept"}'
 
 def cfg():
     try:
-        return json.loads((send.home() / "config.json").read_text(encoding="utf-8"))
+        return json.loads((send.home() / "config.json").read_text(encoding="utf-8-sig"))
     except Exception:
         return {}
 
@@ -1893,7 +1893,7 @@ def main():
         p = send.home() / "config.json"
         if p.exists():  # keep every other value; only "routing" and "claude_path" change
             try:
-                c = json.loads(p.read_text(encoding="utf-8"))
+                c = json.loads(p.read_text(encoding="utf-8-sig"))
                 found = shutil.which("claude")
                 changed = c.get("routing") != mode
                 if found and c.get("claude_path") != str(Path(found).resolve()):
