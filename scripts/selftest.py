@@ -1382,6 +1382,11 @@ def v8_tests(tmp, cfg):
           "to another session's message counts (the user reads every entry reply)",
           not o1.strip() and "這個合理嗎" not in o1 and '"block"' in lang([user("這個合理嗎?"), said(eng)], rh / "entry") and not o2.strip() and not o3.strip() and '"block"' in o4 and not o5.strip() and not o6.strip(),
           [o1[:60], o2, o3, o4[:60], o5, o6])
+    quote = "> " + eng
+    outputs = [lang([user("請核對。"), said(text)], rh / "entry")
+               for text in ("摘錄如下。\n\n" + quote, quote, "摘錄如下。\n" + quote + "\n\n" + eng)]
+    check("reply_lang: English block quotes are allowed with Chinese prose, while English answers still block",
+          not outputs[0].strip() and all('"block"' in out for out in outputs[1:]), outputs)
     # ask_guard (11-28: the entry's dialog at 03:03 held it until 14:17 while ~40 reports waited)
     at = base / "ask.jsonl"
 

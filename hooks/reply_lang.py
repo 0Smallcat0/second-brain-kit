@@ -33,9 +33,13 @@ STRIP = re.compile(r"```.*?```|`[^`\n]*`|https?://\S+|[A-Za-z]:[\\/][^\s，。�
 MIN_LATIN, MIN_LATIN_START, RATIO = 60, 15, 8
 
 
-def english(text, min_latin=MIN_LATIN):
+def english(text, min_latin=MIN_LATIN, *, reply=False):
     """True when the text, with code, paths, links and quotes removed, is written in English."""
     t = STRIP.sub(" ", text or "")
+    if reply and ">" in t:
+        prose = re.sub(r"(?m)^ {0,3}>[^\n]*", "", t)
+        if CJK.search(prose):
+            t = prose
     lat, cjk = len(LATIN.findall(t)), len(CJK.findall(t))
     return lat >= min_latin and cjk * RATIO < lat
 
@@ -107,7 +111,7 @@ def main():
         p = sys.argv[sys.argv.index("--scan") + 1]
         entry = "--entry" in sys.argv or "sbk-entry" in p.replace("\\", "/")
         for kind, start, ts, t in turns(p):
-            if english(t) and counts(kind, start, entry):
+            if english(t, reply=True) and counts(kind, start, entry):
                 print("%s %s %s" % (ts, kind, " ".join(t.split())[:100]))
         return
     m = mode("reply_lang", "log")
@@ -123,7 +127,7 @@ def main():
     kind, start, _, text = tt[-1]
     text = data.get("last_assistant_message") or text
     entry = in_entry(data.get("cwd") or os.getcwd())
-    if not english(text) or not counts(kind, start, entry):
+    if not english(text, reply=True) or not counts(kind, start, entry):
         return
     log("reply_lang", "%s %s: %s" % (data.get("session_id", "")[:8], kind, " ".join(text.split())[:160]))
     if m == "block" and entry:  # block stops only the entry, the one the user reads; topics are logged
