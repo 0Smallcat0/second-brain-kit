@@ -117,7 +117,7 @@ def main():
     sleep = ""
     try:  # the user is asleep (asleep.py): every session woken tonight hears it once
         import asleep
-        d = asleep.state()
+        d = asleep.state() if mode("asleep_uac", "log") in ("deny", "block") else None
         if d:
             sleep = ("The user is asleep (since %s, their words 「%s」). Until their next message nothing may wait for "
                      "a person: no UAC or password prompt (the hooks refuse those), no login page, dialog or "

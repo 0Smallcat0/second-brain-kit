@@ -35,7 +35,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import iter_records, log, mode, pretool, read_input  # noqa: E402
+from _common import add_context, iter_records, log, mode, pretool, read_input  # noqa: E402
 
 # a drive path, not a "\n" that follows "e:" in some text: a doubled backslash, or a segment of 2+ chars
 DRIVE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:(\\\\|\\[A-Za-z0-9_$.~-]{2,}|\\[A-Za-z0-9_$.~-]\\)")
@@ -273,10 +273,11 @@ def main():
     data = read_input()
     try:  # the user is asleep: nothing that waits for a UAC or password prompt (asleep.py)
         import asleep
-        why = asleep.guard(data)
+        sleep_mode = mode("asleep_uac", "log")
+        why = asleep.guard(data, sleep_mode)
     except Exception:
         why = None
-    if why:
+    if why and sleep_mode in ("deny", "block"):
         pretool("deny", why)
         return
     name, inp = data.get("tool_name"), data.get("tool_input") or {}
@@ -290,14 +291,16 @@ def main():
                 pretool("deny", clock_reason(got, now))
                 return
     m = mode("path_escape", "log")
-    if m == "off" or name != "Bash":
-        return
-    hits = check(str(inp.get("command", "")))
-    if not hits:
-        return
-    log("path_escape", "%s: %s %s" % (m, hits[0][0], hits[0][1]))
-    if m in ("deny", "block"):
-        pretool("deny", REASON)
+    hits = check(str(inp.get("command", ""))) if m != "off" and name == "Bash" else []
+    if hits:
+        log("path_escape", "%s: %s %s" % (m, hits[0][0], hits[0][1]))
+        if m in ("deny", "block"):
+            pretool("deny", REASON)
+            return
+    if why and sleep_mode == "ask":
+        pretool("ask", why)
+    elif why:
+        add_context("PreToolUse", why)
 
 
 if __name__ == "__main__":

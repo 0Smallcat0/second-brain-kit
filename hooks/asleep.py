@@ -30,8 +30,14 @@ from _common import SKIP_PREFIXES, find_vault, home, log, mode, names  # noqa: E
 GRACE = 10 * 60
 OWNER_SKIP = ("Another Claude session sent a message", "<cross-session-message", "This session is being continued",
               "<<autonomous-loop")
-SLEEP = re.compile(r"我(要|先|去|準備|該)+(去)?睡(覺)?了?|我要睡覺|我睡了|先睡了|去睡了|晚安|"
-                   r"\b(going|go|off) to (bed|sleep)\b|\bgood ?night\b", re.I)
+SLEEP = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|好)[,， ]+)?(?:"
+    r"(?:good ?night|晚安)[.!。！\s]*$|"
+    r"(?:(?:i(?:['’]m| am) )?(?:going|off) to (?:bed|sleep)(?: now)?|"
+    r"(?:我(?:要|先|去|準備|該)*|先|去)睡(?:覺)?了?)\s*(?=$|[.!。！，,\n]))|"
+    # A person can give an instruction, then say they are going to bed in the same sentence.
+    r"^(?P<prefix>[^\n:：`'\"「」“”]*[,，])\s*(?:我(?:要|先|去|準備|該)*睡(?:覺)?了|"
+    r"i(?:['’]m| am) (?:going|off) to (?:bed|sleep)(?: now)?)\s*(?=$|[.!。！，,\n])", re.I)
 
 # name, pattern. Each one is a command that shows a UAC prompt, a password prompt, or runs an installer that
 # usually asks for one. Spelled so that this file itself does not match when a script reads it.
@@ -184,7 +190,8 @@ def on_prompt(data, now=None):
         return
     now = now or time.time()
     sid = str(data.get("session_id") or "")[:8]
-    if SLEEP.search(text):
+    bedtime = SLEEP.match(text)
+    if bedtime and not re.search(r"\btranslat(?:e|ion)\b|翻[譯译]|怎麼說|怎么说", bedtime.group("prefix") or "", re.I):
         set_on(_iso(now), text, "the user's prompt in session " + sid)
         return
     d = state()
@@ -332,9 +339,9 @@ def reason(got, d):
             % (when, (d.get("words") or "")[:120], what, src, snip, todo_place()))
 
 
-def guard(data):
-    """PreToolUse: returns the deny reason (mode deny/block), logs (log/warn), or None. Called by path_escape.py."""
-    m = mode("asleep_uac", "log")
+def guard(data, m=None):
+    """PreToolUse: return the message for this mode, or None for an unreported match."""
+    m = m or mode("asleep_uac", "log")
     if m == "off":
         return None
     d = state()
@@ -345,7 +352,9 @@ def guard(data):
     if not got:
         return None
     log("asleep_uac", "%s %s: %s | %s" % (m, name, got[0], got[1]))
-    return reason(got, d) if m in ("deny", "block", "ask", "warn") else None
+    if m in ("warn", "ask"):
+        return "[asleep_uac] The user is asleep. This step may need someone at the screen (%s)." % got[0]
+    return reason(got, d) if m in ("deny", "block") else None
 
 
 def replay(args):

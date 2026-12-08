@@ -653,6 +653,49 @@ def learn_loop_tests(tmp, cfg):
           st.get("lines") == 6 + 2 + 4 + 420 + 1 and st.get("corrections") == 5 + 2 + 1 + 420 + 1, out + err)
 
 
+def asleep_mode_tests(tmp):
+    hooks = KIT / "hooks"
+    home = tmp / "sleep-mode-home"
+    entry = home / "entry"
+    entry.mkdir(parents=True)
+    state = home / "state" / "asleep.json"
+    env = {"SBK_HOME": str(home), "SBK_ASLEEP_STATE": str(state), "SBK_VAULT": str(tmp),
+           "SBK_MODE_REQUESTS_REINJECT": "off", "SBK_MODE_INBOX_NOTICE": "warn",
+           "SBK_MODE_CLOCK_TIME": "off", "SBK_MODE_PATH_ESCAPE": "off", "SBK_MODE_ASLEEP_UAC": "deny"}
+    data = {"hook_event_name": "UserPromptSubmit", "session_id": "example", "cwd": str(entry)}
+    for words, expected in [("Translate good night into German.", False), ("晚安的英文怎麼說？", False),
+                            ("How do you say 'going to bed'?", False), ("Translate this, I am going to bed.", False),
+                            ("The example reads \"Later, I am going to bed.\"", False),
+                            ("你繼續看，我要睡了。", True), ("Okay, good night!", True),
+                            ("我先去睡覺了，明天繼續。", True)]:
+        if state.exists():
+            state.unlink()
+        rc, _, err = run([hooks / "requests_reinject.py"], dict(data, prompt=words), env)
+        check("asleep: direct bedtime statement or mention: " + words,
+              rc == 0 and state.exists() == expected, err)
+
+    notice = dict(data, hook_event_name="SessionStart")
+    command = {"tool_name": "PowerShell", "tool_input": {"command": "Start-Process demo -" + "Verb Run" + "As"}}
+    log = home / "logs" / "asleep_uac.log"
+    for mode, expected in [("off", "pass"), ("log", "pass"), ("warn", "warn"), ("ask", "ask"), ("deny", "deny")]:
+        env["SBK_MODE_ASLEEP_UAC"] = mode
+        size = log.stat().st_size if log.exists() else 0
+        rc, out, err = run([hooks / "path_escape.py"], command, env)
+        response = json.loads(out)["hookSpecificOutput"] if out.strip() else {}
+        decision = response.get("permissionDecision") or ("warn" if response.get("additionalContext") else "pass")
+        nc, context, _ = run([hooks / "inbox_notice.py"], notice, env)
+        check("asleep: " + mode + " mode uses the configured decision and notice",
+              rc == nc == 0 and decision == expected and ("user is asleep" in context) == (mode == "deny")
+              and (log.exists() and log.stat().st_size > size) == (mode != "off")
+              and (mode == "deny" or "Do not run it" not in out),
+              (decision, context[:100], err))
+    env.update(SBK_MODE_ASLEEP_UAC="ask", SBK_MODE_PATH_ESCAPE="deny")
+    cmd = "sudo id; " + r'''python -c "print('D:\notes\sample')"'''
+    _, out, _ = run([hooks / "path_escape.py"], {"tool_name": "Bash", "tool_input": {"command": cmd}}, env)
+    check("asleep: a sleep confirmation preserves an independent path refusal",
+          json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny" and "asleep_uac" not in out, out)
+
+
 def v8_tests(tmp, cfg):
     """One or more cases per item of the 0.2.8 review (L0612 review-v8). Each would have failed on 0.2.7."""
     import time
@@ -3837,6 +3880,7 @@ def main():
         # ---- weekly level check (scripts/level_check.py, hooks/level_notice.py) ----
         level_tests(tmp, cfg)
         learn_loop_tests(tmp, cfg)
+        asleep_mode_tests(tmp)
         v8_tests(tmp, cfg)
         slim_tests(tmp)
         refusal_tests(tmp)
