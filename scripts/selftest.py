@@ -2128,17 +2128,76 @@ def main():
               and "| A04 | daily 08:00 | study | check the course page |" in tab, out + err + out2 + err2 + tab)
         rc, out, err = run([A, "--add", "sometimes", "study", "x"], env=env)
         check("alarm: --add refuses a schedule it cannot read", rc != 0 and "cannot read" in out, out + err)
-        (home / "alarms.md").write_text(tab + "| A04 | daily 07:00 | study | clash |\n", encoding="utf-8")
+        long_text = "weekly review " * 5 + "full ending"
+        (home / "alarms.md").write_text(tab + "| A04 | daily 07:00 | ENTRY | %s |\n" % long_text, encoding="utf-8")
         rc, out, err = run([A, "--list"], env=env)
         check("alarm: --list warns about one id on two rows", "same id on more than one row: A04" in out, out + err)
-        rc, out, err = run([A, "--list", "study"], env=env)
-        check("alarm: --list TO shows only that target's rows, text in full",
-              "check the course page" in out and "clash" in out and "second row" not in out
-              and "review the ledger" not in out, out + err)
-        asrc = A.read_text(encoding="utf-8")
-        pb = asrc[asrc.index("def prune(now):"):asrc.index("def delete(")]
-        check("alarm: the daily 'slim' row also prunes fired one-time rows, under the lock --add takes",
-              'return slim.daily(now) + "; " + prune(now)' in asrc and "with ledger.locked():" in pb, "")
+        rc, out, err = run([A, "--list", "entry"], env=env)
+        check("alarm: target listing includes the entire text and flags a duplicate in another topic",
+              rc == 0 and long_text in out and "same id on more than one row: A04" in out
+              and "check the course page" not in out, out + err)
+
+        delivery = tmp / "alarm-delivery"
+        (delivery / "managers" / "busy").mkdir(parents=True)
+        # A directory at the inbox path makes the first delivery fail on every supported platform.
+        blocked = delivery / "inbox" / "busy.md"
+        blocked.mkdir(parents=True)
+        table = delivery / "alarms.md"
+        once = "once 2030-01-01 09:00"
+        table.write_text("| H02 | daily 05:20 | slim | archive |\n"
+                         "| A01 | %s | busy | retry after error |\n"
+                         "| A02 | %s | late | retry after creation |\n"
+                         "| A03 | %s | entry | independent |\n"
+                         "| A04 | %s | entry | fired earlier |\n" % (once, once, once, once), encoding="utf-8")
+        state = delivery / "state" / "alarms.json"
+        state.parent.mkdir()
+        state.write_text('{"A04": "2030-01-01T09:00"}', encoding="utf-8")
+        delivery_env = dict(env, SBK_HOME=str(delivery))
+        rc, out, err = run([A, "--tick", "--now", "2030-01-01T09:00"], env=delivery_env)
+        check("alarm: an inbox write error leaves the other due reminders running",
+              rc == 0 and "A01: delivery failed" in out and "A03: ledger" in out, out + err)
+        original = table.read_bytes()
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import alarm, slim; "
+                            "slim.daily = lambda now: 'archive complete'; "
+                            "sys.argv = ['alarm.py', '--fire', 'H02']; alarm.main()" % str(A.parent)], env=delivery_env)
+        check("alarm: scheduled archive leaves the reminder table intact, including failed deliveries",
+              rc == 0 and "archive complete" in out and table.read_bytes() == original, out + err)
+        blocked.rmdir()
+        (delivery / "managers" / "late").mkdir()
+        rc, out, err = run([A, "--tick", "--now", "2030-01-01T09:05"], env=delivery_env)
+        check("alarm: a failed delivery is retried once its destination is available",
+              rc == 0 and "A01: inbox of busy" in out and "A02: inbox of late" in out
+              and "A03:" not in out, out + err)
+
+        previous = state.read_bytes()
+        interrupted = (
+            "import sys\nfrom pathlib import Path\nfrom unittest.mock import patch\n"
+            "sys.path.insert(0, %r)\nimport alarm\n" % str(A.parent)
+            + "original = Path.open\n"
+            "def interrupt(path, mode='r', *args, **kwargs):\n"
+            "    f = original(path, mode, *args, **kwargs)\n"
+            "    if mode == 'w':\n        f.close()\n        raise OSError('interrupted')\n"
+            "    return f\n"
+            "with patch.object(Path, 'open', interrupt):\n"
+            "    try: alarm.save_state({})\n    except OSError: print('interrupted')\n")
+        rc, out, err = run(["-c", interrupted], env=delivery_env)
+        check("alarm: an interrupted state write preserves the last complete fired IDs",
+              rc == 0 and "interrupted" in out and state.read_bytes() == previous, out + err)
+        for damaged in (b"{", b"[]"):
+            state.write_bytes(damaged)
+            rc, out, err = run([A, "--list"], env=delivery_env)
+            rc2, topic_out, topic_err = run([A, "--list", "busy"], env=delivery_env)
+            check("alarm: damaged firing history %r still allows full and filtered listings" % damaged,
+                  rc == rc2 == 0 and "5 rows" in out and "1 rows" in topic_out
+                  and "A01" in topic_out and "A03" not in topic_out
+                  and all("WARNING:" in s and "last=unknown" in s and "last=never" not in s for s in (out, topic_out)),
+                  out + err + topic_out + topic_err)
+        rc, out, err = run([A, "--add", once, "entry", "another"], env=delivery_env)
+        check("alarm: allocation leaves a non-object firing history untouched",
+              rc != 0 and table.read_bytes() == original and state.read_bytes() == b"[]", out + err)
+        state.write_bytes(b"{")
+        rc, out, err = run([A, "--add", once, "entry", "another"], env=delivery_env)
+        check("alarm: allocation requires a readable firing history", rc != 0 and table.read_bytes() == original, out + err)
         before = (home / "alarms.md").read_text(encoding="utf-8").splitlines()
         racers = [subprocess.Popen([sys.executable, str(A)] + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                   for args in (["--add", "daily 06:00", "study", "racer one"], ["--del", "A02"],
