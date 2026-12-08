@@ -2239,7 +2239,9 @@ def main():
         rc, out, err = run([A, "--add", once, "entry", "another"], env=delivery_env)
         check("alarm: allocation requires a readable firing history", rc != 0 and table.read_bytes() == original, out + err)
         before = (home / "alarms.md").read_text(encoding="utf-8").splitlines()
-        racers = [subprocess.Popen([sys.executable, str(A)] + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # Windows Python needs SystemRoot during startup, even with an isolated kit home.
+        race_env = dict(env, SYSTEMROOT=os.environ["SYSTEMROOT"]) if os.name == "nt" else env
+        racers = [subprocess.Popen([sys.executable, str(A)] + args, env=race_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                   for args in (["--add", "daily 06:00", "study", "racer one"], ["--del", "A02"],
                                ["--add", "daily 06:05", "study", "racer two"])]
         for proc in racers:
@@ -2251,7 +2253,7 @@ def main():
               and sum("racer" in l for l in after) == 2, "\n".join(after))
         lock = home / "ledger.md.lock"
         lock.write_text("", encoding="utf-8")
-        waiter = subprocess.Popen([sys.executable, str(A), "--del", "A01"], env=env, stdout=subprocess.PIPE,
+        waiter = subprocess.Popen([sys.executable, str(A), "--del", "A01"], env=race_env, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE)
         time.sleep(0.8)
         held = (home / "alarms.md").read_text(encoding="utf-8")
