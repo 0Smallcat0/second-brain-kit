@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Keep the user's words when a conversation gets long.
 
-SessionStart (compact): after the conversation is summarised, put the user's own messages back,
+SessionStart (compact): after the main conversation is summarised, put the user's own messages back,
 word for word, so the original requests are never reduced to a paraphrase. The full list is also
-saved to <SBK_HOME>/requests/<session>.md.
+saved to <SBK_HOME>/requests/<session>.md. Subagent compaction leaves that archive in place.
+The requests_reinject mode enables this behavior for every setting except off.
 
 UserPromptSubmit (hand-over): when the conversation carries more than config "handover_tokens"
 (default 150000) tokens, tell Claude once (again only after compaction) to write the hand-over

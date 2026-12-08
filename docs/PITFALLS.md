@@ -77,7 +77,7 @@ The user needs the answer and the decision, not the process.
 
 ## 19. Compaction rewrites the request
 After a long session is summarised, the exact wording of what the user asked is gone and the summary quietly changes the goal.
-**Fix:** `requests_reinject` puts the user's own messages back verbatim after compaction and saves the full list to a file.
+**Fix:** `requests_reinject` puts the user's own messages back verbatim after the main conversation is compacted and saves the full list to a file. Subagent compaction leaves that file intact.
 
 ## 20. Docs and code disagree
 A README that promises a command the code does not have, or settings the code ignores.
