@@ -1844,6 +1844,36 @@ def owner_words_backlog_test(tmp):
           and attempts == [queue[:30], queue[:30], queue[30:]])
 
 
+def owner_words_checkpoint_test(tmp):
+    from unittest.mock import patch
+    home = tmp / "checkpoint"
+    (home / "managers" / "topic").mkdir(parents=True)
+    (home / "config.json").write_text('{"routing":"live"}', encoding="utf-8")
+    at = datetime.datetime(2030, 1, 1, 9, 0, 0, 550000)
+    with patch.object(sys, "path", [str(KIT / "entry")] + sys.path):
+        import alarm
+        with patch.object(alarm.send, "home", return_value=home), \
+             patch.object(alarm, "_project_dir", return_value=home), \
+             patch.object(alarm.session, "find", return_value=None), \
+             patch.object(alarm.session, "dry", return_value=False):
+            alarm.owner_words(at)
+            records = []
+            for micros in (0, 300000, 550000, 850000):
+                row = user("message %d" % micros)
+                row.update(uuid=str(micros), timestamp=at.replace(microsecond=micros).astimezone().isoformat())
+                records.append(row)
+            jl(home / "resumed.jsonl", records)
+            state = alarm.owner_words_file()
+            alarm.owner_words(at + datetime.timedelta(minutes=5))
+            current = json.loads(state.read_text(encoding="utf-8"))
+            state.write_text(json.dumps({"since": at.replace(microsecond=0).isoformat()}), encoding="utf-8")
+            alarm.owner_words(at + datetime.timedelta(minutes=5))
+            legacy = json.loads(state.read_text(encoding="utf-8"))
+    check("owner words: resumed files relay only records strictly after the saved checkpoint",
+          list(current["told"]) == ["850000"] and len(current["pending"]) == 1
+          and list(legacy["told"]) == ["300000", "550000", "850000"])
+
+
 def main():
     keep = "--keep" in sys.argv
     tmp = Path(tempfile.mkdtemp(prefix="sbk-selftest-"))
@@ -1855,6 +1885,7 @@ def main():
     try:
         window_close_tests()
         owner_words_backlog_test(tmp)
+        owner_words_checkpoint_test(tmp)
         # ---- Stop hook ----
         guard_regressions(tmp)
         t = tmp / "t.jsonl"

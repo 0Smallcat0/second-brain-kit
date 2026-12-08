@@ -549,7 +549,7 @@ def owner_words(now):
                 if not text:
                     continue
                 when = _local_time(rec.get("timestamp"))
-                if not when or (not known and when.strftime("%Y-%m-%dT%H:%M:%S") <= since):
+                if not when or (not known and when.isoformat() <= since):
                     continue
                 uid = rec.get("uuid") or "%s:%s" % (key, rec.get("timestamp"))
                 if uid in told:
@@ -569,7 +569,7 @@ def owner_words(now):
         if session.push("entry", text):
             sent, pending = text, pending[len(batch):]
     cut = (now - datetime.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S")
-    st = {"since": stamp, "pos": new_pos, "told": {k: v for k, v in told.items() if v >= cut},
+    st = {"since": now.isoformat(), "pos": new_pos, "told": {k: v for k, v in told.items() if v >= cut},
           "pending": pending}
     try:
         owner_words_file().parent.mkdir(parents=True, exist_ok=True)
@@ -743,7 +743,9 @@ def report(now, news=None, items=None):
     return sent
 
 
-def tick(now):
+def tick(now, words_clock=None):
+    if words_clock is None:
+        words_clock = lambda: now
     st = load_state()
     rows = read_rows()
     for line in unread_rows(now):
@@ -772,7 +774,7 @@ def tick(now):
     save_state(st)
     cfg = session.cfg()
     recovery = cfg.get("keep_entry") and (cfg.get("routing") == "live" or session.dry())
-    said = owner_words(now) if recovery else ""
+    said = owner_words(words_clock()) if recovery else ""
     checks = local_checks(now) if recovery and (send.home() / "managers").is_dir() else None
     kept = keep_entry(now, checks)
     if kept:
@@ -784,7 +786,7 @@ def tick(now):
             print("OLD ROW: " + line)
     drain(now)
     if not recovery or (not said and kept.startswith("entry: started again")):
-        said = owner_words(now)  # send words queued by this tick before the entry was available
+        said = owner_words(words_clock())  # send words queued by this tick before the entry was available
     if said:
         print("owner words: %d line(s) sent to the entry:\n  " % said.count("\n- ") + said.replace("\n", "\n  "))
     jam = stuck(now, checks=checks)
@@ -965,7 +967,7 @@ def main():
         every = int(a[a.index("--every") + 1]) if "--every" in a else 300
         sys.exit(loop(max(1, every)))
     elif "--tick" in a:
-        tick(now)
+        tick(now, None if "--now" in a else datetime.datetime.now)
     elif "--list" in a:
         i = a.index("--list")
         listing(now, a[i + 1] if len(a) > i + 1 and not a[i + 1].startswith("--") else None)
