@@ -8,8 +8,8 @@ environment and picks the ones whose CLAUDE_CODE_SESSION_ID is this session's: w
 opened. Windows only; needs psutil (pip install psutil); without either it does nothing.
 
 Modes (config.json modes.windows_left): off; log (default: only write what it would close to
-<SBK_HOME>/logs/windows_left.log); block (close them: WM_CLOSE, and a process that still shows a window
-after 3 s is ended). Never touched: browsers (their tabs belong to the user's browser), explorer,
+<SBK_HOME>/logs/windows_left.log); block (send WM_CLOSE, then end a process after 3 s only if all
+its remaining visible windows were selected for closing). Never touched: browsers, explorer,
 console windows (they may be running work; logged only), and windows the session kept on purpose:
     python windows_left.py --keep <pid or part of the title>
 (for a window left for the user to press or type in; the list is per session, in
@@ -81,6 +81,10 @@ def kept(sid):
         return []
 
 
+def is_kept(w, keep):
+    return any(str(k) == str(w["pid"]) or (str(k) and str(k).lower() in w["title"].lower()) for k in keep)
+
+
 def pick(wins, sid, keep=()):
     """(to_close, console_only) for session sid. Pure: the selftest feeds it made-up windows."""
     close, consoles = [], []
@@ -89,7 +93,7 @@ def pick(wins, sid, keep=()):
     for w in wins:
         if w.get("sid") != sid or w.get("exe", "") in SKIP_EXE:
             continue
-        if any(str(k) == str(w["pid"]) or (str(k) and str(k).lower() in w["title"].lower()) for k in keep):
+        if is_kept(w, keep):
             continue
         (consoles if w.get("cls") in CONSOLE else close).append(w)
     return close, consoles
@@ -102,8 +106,14 @@ def close_all(ws):
     for w in ws:
         u.PostMessageW(w["hwnd"], 0x0010, 0, 0)  # WM_CLOSE
     time.sleep(3)
-    left = {w["pid"] for w in windows()}
-    for pid in {w["pid"] for w in ws} & left:
+    targets = {(w["pid"], w["hwnd"]) for w in ws}
+    visible = windows()
+    remaining = {(w["pid"], w["hwnd"]) for w in visible}
+    stalled = {pid for pid, _ in remaining & targets}
+    protected = {pid for pid, _ in remaining - targets}
+    keep = kept(ws[0]["sid"]) if ws else ()
+    protected.update(w["pid"] for w in visible if is_kept(w, keep))
+    for pid in stalled - protected:
         try:
             psutil.Process(pid).terminate()
         except Exception:
@@ -145,7 +155,7 @@ def main():
         return
     if c and m == "block":
         close_all(c)
-        log("windows_left", "closed: %s" % short(c))
+        log("windows_left", "close requested: %s" % short(c))
     elif c:
         log("windows_left", "%s: would close: %s" % (m, short(c)))
     if k:

@@ -59,6 +59,27 @@ def say(text):
     return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
 
 
+def window_close_tests():
+    from unittest.mock import Mock, patch
+    sys.path.insert(0, str(KIT / "hooks"))
+    import windows_left as wl
+
+    preview = dict(hwnd=1, pid=10, title="Preview", exe="editor.exe", sid="session")
+    draft = dict(preview, hwnd=2, title="Draft")
+    targets, _ = wl.pick([preview, draft], "session", ["Draft"])
+    cases = (([draft], ["Draft"], False), ([preview, draft], ["Draft"], False),
+             ([preview], ["Draft"], True), ([preview], ["Preview"], False))
+    for remaining, current_keep, expected in cases:
+        processes = Mock()
+        with patch.dict(sys.modules, {"ctypes": Mock(), "psutil": processes}), \
+             patch.object(wl, "windows", return_value=remaining), patch.object(wl.time, "sleep"), \
+             patch.object(wl, "kept", return_value=current_keep):
+            wl.close_all(targets)
+        check("windows_left: remaining %s, keep %s, terminate=%s" %
+              ([w["title"] for w in remaining], current_keep, expected),
+              processes.Process.return_value.terminate.called == expected)
+
+
 def level_tests(tmp, cfg):
     import re
     from datetime import datetime, timedelta, timezone
@@ -1588,6 +1609,7 @@ def main():
     env = {"SBK_HOME": str(home), "SBK_VAULT": "", "ANTHROPIC_API_KEY": ""}
     H = KIT / "hooks"
     try:
+        window_close_tests()
         # ---- Stop hook ----
         t = tmp / "t.jsonl"
         jl(t, [user("fix a.txt"), tool("Write", {"file_path": "a.txt", "content": "x"}), result(),
