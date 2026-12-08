@@ -51,6 +51,10 @@ def decide(reason):
 
 
 def check_bash(cmd):
+    # Only exempt a standalone preview with literal flags understood by both shells.
+    if re.fullmatch(r"[ \t]*git[ \t]+clean(?:[ \t]+(?:-[dfnxX]+|--dry-run))+[ \t]*", cmd):
+        if any("n" in flag for flag in cmd.split()[2:]):
+            return
     for seg in re.split(r"&&|\|\||;|\n", cmd):
         for rx, why in BASH_RULES:
             if rx.search(seg):

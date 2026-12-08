@@ -59,6 +59,20 @@ def say(text):
     return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
 
 
+def git_clean_preview_test(tmp):
+    cases = [("git clean -nfd", "allow"), ("git clean -f --dry-run", "allow"),
+             ("git clean -xfd", "deny"), ("git clean -fd -- -n", "deny"),
+             ("git clean -nfd && git clean -fd", "deny")]
+    verdicts = []
+    for cmd, _ in cases:
+        event = {"tool_name": "PowerShell", "tool_input": {"command": cmd}}
+        rc, out, err = run([KIT / "hooks" / "vault_guard.py"], event,
+                           {"SBK_HOME": str(tmp), "SBK_MODE_VAULT_GUARD": "deny"})
+        verdicts.append((rc, json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else "allow", err))
+    check("guard: git clean previews pass and forced deletions remain guarded",
+          verdicts == [(0, expected, "") for _, expected in cases], verdicts)
+
+
 def handover_output_paths(tmp):
     path = r"C:\work files\new tasks\job.output"
     cases = [("agent", "output_file: " + path, path),
@@ -2007,6 +2021,7 @@ def main():
     env = {"SBK_HOME": str(home), "SBK_VAULT": "", "ANTHROPIC_API_KEY": ""}
     H = KIT / "hooks"
     try:
+        git_clean_preview_test(home)
         handover_output_paths(tmp)
         inbox_done_pages(tmp)
         window_close_tests()
