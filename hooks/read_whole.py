@@ -49,7 +49,10 @@ TERMINAL = "mcp__terminal__run_in_terminal"   # the desktop app's terminal tool:
 FRAGMENT = re.compile(
     r"(^|[\s|;&(])(head|tail)\b(?!\s*[=.])(?!\s+-[a-zA-Z]*f)"
     r"|(^|[\s|;&(])sed\s+(-[a-zA-Z]*\s+)*-n\b"
-    r"|-(TotalCount|Tail|Head)\b|Select-Object\s+(-First|-Last|-Skip|-Index)\b|\bselect\s+(-First|-Last|-Skip|-Index)\b"
+    r"|-(TotalCount|Tail|Head)\b|\bselect(?:-object)?\s+-(First|Last|Skip|Index)\b"
+    # Select-Object accepts limiting parameters in any order. Skip whole quoted arguments.
+    r"""|(?:^|[|(&])\s*select(?:-object)?(?:\s+(?:[^\s|'"()]+|'(?:[^']|'')*'|"(?:[^"\x60]|\x60.)*"))*?"""
+    r"\s+-(?:First|Last|Index|Skip(?:Last)?(?![\s:]+0(?:\s|$))|Unique(?=\s|$))\b"
     r"|(^|[\s|;&(])awk\s+['\"]?\s*NR"
     r"|(^|[\s|;&(])cut\b[^|]*?\s-[bc]\s*\d"
     r"|\(\s*(get-content|gc|cat|type)\b[^)]*\)\s*(\[|\.substring\s*\()", re.I)
@@ -125,8 +128,9 @@ def reads_note_in_fragments(seg, backslash=True):
     if not FRAGMENT.search(seg):
         return False
     stages = stages_of(seg, backslash)
-    # These stages pass the entire input through. Check the rest of the pipeline for a real cut.
-    if not any(FRAGMENT.search(st) and not FULL_STAGE.fullmatch(st.strip()) for st in stages):
+    # A known full read only proves a complete result if the following stages also pass it through.
+    if (not FRAGMENT.search(stages[0]) or FULL_STAGE.fullmatch(stages[0].strip())) and all(
+            FULL_STAGE.fullmatch(st.strip()) for st in stages[1:]):
         return False
     if any(SEARCH.match(st) and not matches_every_line(st) for st in stages):
         return False
@@ -135,7 +139,7 @@ def reads_note_in_fragments(seg, backslash=True):
 
 FULL_STAGE = re.compile(r"""(?:sed\s+-n\s+(?:p|'p'|"p")|cut\s+-[bc]\s*1-)\s+(?:'[^']+'|"[^"$\x60]+"|[\w./\\:-]+)"""
                         r"|(?:get-content|gc)\s+(?:-literalpath\s+)?'(?:[^'\r\n]|'')+\.md'"
-                        r"|(?:select-object|select)\s+-skip\s+0", re.I)
+                        r"|(?:select-object|select)\s+-skip\s+0|out-string(?:\s+-stream)?", re.I)
 
 
 def matches_every_line(st):
