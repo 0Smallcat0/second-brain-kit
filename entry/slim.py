@@ -176,9 +176,8 @@ def inbox(name, now=None, dry=False):
         block = ("\n".join(move) + "\n").encode("utf-8")
         with open(a, "a+b") as fh:
             # A previous run may have archived this block before its inbox rewrite failed.
-            start = fh.tell() - len(block)
-            fh.seek(max(0, start - 1))
-            if fh.read() != (b"\n" if start > 0 else b"") + block:
+            fh.seek(max(0, fh.tell() - len(block)))
+            if fh.read() != block:
                 fh.write(block)
         if _read(f) != raw:
             continue
