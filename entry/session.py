@@ -1027,11 +1027,11 @@ _STOPPED = set()
 _STOPPED_IDS = set()
 
 
-def stop(name, rows=None):
+def stop(name, rows=None, missing_ok=False):
     r = find(name, rows)
     if not r:
         print("not running: " + name)
-        return False
+        return missing_ok
     try:
         import handover
         src = handover.transcript(r.get("sessionId"))
@@ -1039,7 +1039,10 @@ def stop(name, rows=None):
             handover.words(src, folder(name) / ("old-%s-words.md" % r["id"]))
     except Exception:
         pass
-    run_claude(["stop", r["id"]], timeout=60, account=r.get("account", ""))
+    rc, out = run_claude(["stop", r["id"]], timeout=60, account=r.get("account", ""))
+    if rc:
+        print("stop failed for %s (exit %d): %s" % (name, rc, out.strip()[-300:]))
+        return False
     # `claude stop` archives the conversation's cloud row, and the topic vanished from the Claude app sidebar
     # although it was its only row; the user clicks into topics from there, so the row comes back (Offline)
     unarchive_cloud(r["id"], r.get("account", ""))
@@ -1967,7 +1970,7 @@ def main():
             sys.exit("deliver: no text")
         print("%s: %s" % (rest[0], deliver(rest[0], " ".join(rest[1:]), lid, sched)))
     elif cmd == "stop" and len(a) >= 2:
-        stop(a[1])
+        sys.exit(0 if stop(a[1], missing_ok=True) else 1)
     elif cmd == "hot":
         if len(a) >= 2:
             try:

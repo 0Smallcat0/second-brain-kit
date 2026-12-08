@@ -1834,6 +1834,35 @@ print('stops=' + ','.join(stops))
     check("refused: a status reply quoting an error code retains its independent evidence", evidence in w, w)
 
 
+def session_stop_failure_test(tmp):
+    home = tmp / "stop-failure"
+    home.mkdir()
+    registry = home / "agents.json"
+    registry.write_text(json.dumps([{"name": "topic", "id": "job", "pid": 123,
+                                     "cwd": str(home / "managers" / "topic")}]), encoding="utf-8")
+    code = """
+import sys
+from unittest.mock import patch
+import session
+session._OPENED.add("topic")
+with patch.object(session, "run_claude", return_value=(1, "unavailable")), \\
+     patch.object(session, "unarchive_cloud") as cloud:
+    sys.argv = ["session.py", "stop", "topic"]
+    try:
+        session.main()
+    except SystemExit as exc:
+        assert exc.code == 1
+    else:
+        raise AssertionError("stop reported success")
+    assert session.find("topic") and "topic" in session._OPENED
+    assert "topic" not in session._STOPPED and not cloud.called
+"""
+    rc, out, err = run(["-c", code], env={"SBK_HOME": str(home), "SBK_AGENTS_JSON": str(registry)},
+                       cwd=KIT / "entry")
+    check("session stop: a failed command keeps the live row and reports failure without a cloud update",
+          rc == 0 and "unavailable" in out and "stopped topic" not in out, out + err)
+
+
 def owner_words_backlog_test(tmp):
     from unittest.mock import patch
     home = tmp / "relay"
@@ -1900,6 +1929,7 @@ def main():
     try:
         handover_output_paths(tmp)
         window_close_tests()
+        session_stop_failure_test(tmp)
         owner_words_backlog_test(tmp)
         owner_words_checkpoint_test(tmp)
         # ---- Stop hook ----
