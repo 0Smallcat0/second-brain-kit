@@ -22,10 +22,10 @@ for two seconds. A line the pattern does not recognise is kept (written after th
 The text of an item is the processed request (goal; done when; the user's words verbatim), so a
 line can be checked against what was really asked. In Full, a topic closes with done and the entry
 marks it verified after opening the evidence; only then does the user hear the result.
-Run from a topic's folder (<SBK_HOME>/managers/NAME), done and drop refuse an item dispatched to another
-topic: a topic handed one part of it (send.py OTHER "..." --ledger L0003) closed the whole item with the
-evidence of its part (11-29). The entry and the owning topic close it; only the entry verifies; reopen
-undoes a wrong close (a topic may only reopen an item into itself).
+A recognized topic may close an item dispatched to itself and may reopen an item into itself.
+Only the entry verifies a topic's work. These role checks use the background job's start folder or
+CLAUDE_PROJECT_DIR when available, then the current directory. Outside an identifiable entry or
+topic folder, standalone commands have no role restriction.
 """
 import json
 import os
@@ -344,23 +344,8 @@ def _session_topic(base):
                 return t
         except Exception:
             pass
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
-    if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", sid):
-        return None
-    slug = lambda p: re.sub(r"[^A-Za-z0-9]", "-", str(p))  # how Claude Code names projects/<start dir>
-    homes = [Path(os.environ["CLAUDE_CONFIG_DIR"])] if os.environ.get("CLAUDE_CONFIG_DIR") else []
-    homes.append(Path.home() / ".claude")
-    names = [("entry", slug(base / "entry"))]
-    if (base / "managers").is_dir():
-        names += [(d.name, slug(d)) for d in (base / "managers").iterdir() if d.is_dir()]
-    names.sort(key=lambda x: len(x[1]), reverse=True)  # managers/math-2 before a managers/math
-    for h in homes:
-        for f in (h / "projects").glob("*/%s.jsonl" % sid):
-            s = f.parent.name
-            for name, t in names:
-                if s == t or s.startswith(t + "-"):
-                    return name
-    return None
+    start = os.environ.get("CLAUDE_PROJECT_DIR")
+    return _topic_of(start, base) if start and Path(start).is_absolute() else None
 
 
 def caller():
@@ -398,7 +383,7 @@ def cmd_close(status, args):
         who, owner = caller(), it[1][len("dispatched:"):] if it[1].startswith("dispatched:") else None
         if status == "verified" and who and who != "entry":
             sys.exit("verify is the entry's step after it opened the evidence itself; %s closes with done" % who)
-        if status in ("done", "dropped") and owner and who and who not in (owner, "entry"):
+        if status in ("done", "dropped") and owner and who and who != "entry" and os.path.normcase(who) != os.path.normcase(owner):
             sys.exit("%s belongs to %s (%s): you hold one part of it. Tick your inbox line, write your evidence in "
                      "your task.md and tell %s or the entry (send.py %s \"%s part done: <evidence>\"); only %s or "
                      "the entry closes it." % (it[0], owner, it[1], owner, owner, it[0], owner))
@@ -424,7 +409,7 @@ def cmd_reopen(args):
         if it[1] not in CLOSED:
             sys.exit("%s is not closed (%s)" % (it[0], it[1]))
         who = caller()
-        if who and who != "entry" and (len(ids) != 2 or ids[1] != who):
+        if who and who != "entry" and (len(ids) != 2 or os.path.normcase(ids[1]) != os.path.normcase(who)):
             sys.exit("only the entry reopens an item for another topic; %s may only take it back itself "
                      "(reopen %s %s --evidence ...) or ask the entry" % (who, it[0], who))
         was = "%s: %s" % (it[1], it[4]) if it[4] else it[1]
