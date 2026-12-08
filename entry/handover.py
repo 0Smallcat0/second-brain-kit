@@ -531,9 +531,10 @@ def flag_large(flags, rows, now):
     tools and wake-ups was never flagged (one at 248k, 11-26). The tick flags every running background
     session above the threshold and asks it for the hand-over."""
     out, limit = [], threshold()
+    attempted = set(flags)
     for r in rows:
         name = r["name"]
-        if not r["alive"] or name in flags or (r.get("kind") and r["kind"] != "background"):
+        if not r["alive"] or name in attempted or (r.get("kind") and r["kind"] != "background"):
             continue
         src = transcript(r["sessionId"])
         n = tail_tokens(src) if src else 0
@@ -542,10 +543,13 @@ def flag_large(flags, rows, now):
         if too_young(r, now):
             out.append("%s: %dk tokens, started %d min ago, not asked yet" % (name, n // 1000, age_min(r, now)))
             continue
+        attempted.add(name)
+        if not (session.dry() or session.push(name, HAND)):
+            out.append("%s: hand-over request failed; retry next tick" % name)
+            continue
         flags[name] = {"ts": now, "session": r["sessionId"] or "", "by": "tick"}
         write_due(flags)
-        pushed = session.dry() or session.push(name, HAND)
-        out.append("%s: %dk tokens, flagged by the tick%s" % (name, n // 1000, "" if pushed else " (push failed)"))
+        out.append("%s: %dk tokens, flagged by the tick" % (name, n // 1000))
     return out
 
 

@@ -3719,6 +3719,23 @@ def main():
         check("hand-over due: the tick flags a running session above the threshold and asks for the hand-over (248k never flagged)",
               "flagged by the tick" in out and fl.get("work", {}).get("by") == "tick", out + err)
         flag.unlink()
+        agb.write_text(json.dumps([dict(row_w, status="idle")] * 2), encoding="utf-8")
+        retry = """from unittest.mock import patch
+import handover, session, time
+now = time.time()
+with patch.object(session, "push", side_effect=[False, True]) as push:
+    handover.due(now)
+    assert push.call_count == 1 and not handover.read_due()
+    handover.due(now + 300)
+    assert handover.read_due()["work"]["ts"] == now + 300
+    handover.due(now + 600)
+    assert push.call_count == 2
+"""
+        rc, out, err = run(["-c", retry], cwd=HO.parent, env=dict(envw2, SBK_SESSION_DRYRUN="0"))
+        check("hand-over due: a failed request retries once next tick and stops retrying after delivery",
+              rc == 0, out + err)
+        if flag.exists():
+            flag.unlink()
         agb.write_text(json.dumps([row_e]), encoding="utf-8")
         # model and effort per session (config.json session_models)
         none_b = tmp / "agents-none.json"
