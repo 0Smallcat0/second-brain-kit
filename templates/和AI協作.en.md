@@ -35,3 +35,5 @@ These are general ways of working the original author collected after using Clau
 ## Log
 
 Format: `- date | correction or confirmed | kind | "the user's words"`. Copy the words as they were, never reword them; use the same short name for the same kind each time, so repeats can be counted.
+
+To record a finding the AI made itself, use `learn.py add self-found`. Correction and confirmation counts include only user feedback.

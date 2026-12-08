@@ -410,6 +410,7 @@ PREF_BUDGET = 25
 LEARN_LINE = re.compile(r"^-\s*(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(.+)$")
 CORR_WORDS = {"糾正", "correction", "corrected"}
 GOOD_WORDS = {"做對", "confirmed", "confirm"}
+SELF_WORDS = {"ai 自查", "self-found"}
 
 
 def learn_rel(cfg):
@@ -476,12 +477,14 @@ def learn_review(cfg, home, now, state):
         k = m.group(2).strip().lower()
         if k in CORR_WORDS or k in GOOD_WORDS:
             rows.append((m.group(1), k in CORR_WORDS, m.group(3).strip()))
+        elif k in SELF_WORDS:
+            rows.append((m.group(1), None, m.group(3).strip()))
     mark = read_json(home / "state" / "learn_review.json", {})
     try:
         done_n = max(0, int(mark.get("entries", 0)))
     except Exception:
         done_n = 0
-    new_rows = rows[done_n:]
+    new_rows = [r for r in rows[done_n:] if r[1] is not None]
     if not new_rows:
         return None
     last = mark.get("date")
@@ -494,8 +497,9 @@ def learn_review(cfg, home, now, state):
         return None  # offered today already; if nobody acted on it, it comes again tomorrow
     state["last_learn_offer"] = day(now)
     total = {}
-    for _, _, kind in rows:
-        total[kind] = total.get(kind, 0) + 1
+    for _, correction, kind in rows:
+        if correction is not None:
+            total[kind] = total.get(kind, 0) + 1
     new = {}
     for _, _, kind in new_rows:
         new[kind] = new.get(kind, 0) + 1
