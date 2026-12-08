@@ -21,7 +21,8 @@ TEXT_EXT = {".md", ".txt", ".py", ".json", ".yml", ".yaml", ".csv", ".sh", ".ps1
 
 
 def git(*args):
-    r = subprocess.run(["git"] + list(args), capture_output=True, text=True, encoding="utf-8",
+    # quotepath off: git's default writes a non-ASCII name as "ä..." and the numstat check then skips the file
+    r = subprocess.run(["git", "-c", "core.quotepath=false"] + list(args), capture_output=True, text=True, encoding="utf-8",
                        errors="replace")
     return r.stdout
 

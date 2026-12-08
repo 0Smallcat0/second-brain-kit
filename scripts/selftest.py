@@ -3645,7 +3645,8 @@ def main():
                                                 encoding="utf-8", errors="replace", **k)
             g2("init", "-q")
             for k, v in (("user.name", "t"), ("user.email", "second-brain-kit@users.noreply.github.com"),
-                         ("commit.gpgsign", "false"), ("core.hooksPath", "scripts")):
+                         ("commit.gpgsign", "false"), ("core.hooksPath", "scripts"),
+                         ("core.quotepath", "true")):  # git's default, whatever this computer's global config says
                 g2("config", k, v)
             if os.name != "nt":
                 os.chmod(str(v2 / "scripts" / "pre-commit"), 0o755)
