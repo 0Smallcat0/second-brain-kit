@@ -37,7 +37,6 @@ PLAN.json:
 The map <SBK_HOME>/state/import-map.json answers "where did old row X go": {"T12": {"new": "L0007"}} or
 {"T13": {"record": "done 11-24, evidence ..."}}.
 """
-import contextlib
 import datetime
 import json
 import os
@@ -207,21 +206,15 @@ def do_alarms(plan, home, apply, out):
     p = home / "alarms.md"
     text = p.read_text(encoding="utf-8") if p.exists() else (KIT / "templates" / "alarms.md").read_text(encoding="utf-8")
     have = {m.group(1) for m in re.finditer(r"(?m)^\|\s*([A-Za-z]+\d+)\s*\|", text)}
-    retired = alarm.retired_ids(text.splitlines()) | set(alarm.load_state())
     new = []
-    ok = True
     for a in plan.get("alarms") or []:
         if a["id"] in have:
             out.append("alarm %s: a row with this id exists, left as it is" % a["id"])
-        elif a["id"] in retired:
-            out.append("alarm %s: retired id, choose a new id for this row" % a["id"])
-            ok = False
         else:
             new.append("| %s | %s | %s | %s |" % (a["id"], a["when"], a["to"], a["text"].strip()))
     out.append("alarms.md: %d new row(s)" % len(new))
     if new and apply:
-        alarm.replace_text(p, text.rstrip("\n") + "\n" + "\n".join(new) + "\n")
-    return ok
+        p.write_text(text.rstrip("\n") + "\n" + "\n".join(new) + "\n", encoding="utf-8")
 
 
 def main():
@@ -245,14 +238,9 @@ def main():
     out = []
     do_topics(plan, home, apply, out)
     ok = do_items(plan, home, apply, out)
-    if plan.get("alarms"):
-        with alarm.table_lock() if apply else contextlib.nullcontext():
-            ok = do_alarms(plan, home, apply, out) and ok
+    do_alarms(plan, home, apply, out)
     print("\n".join(out))
-    if apply:
-        print(("IMPORTED into %s" if ok else "PARTIALLY IMPORTED into %s; see rows above") % home)
-    else:
-        print("DRY RUN, nothing written (would go into %s); add --apply after the user's yes" % home)
+    print(("IMPORTED into %s" if apply else "DRY RUN, nothing written (would go into %s); add --apply after the user's yes") % home)
     sys.exit(0 if ok else 2)
 
 

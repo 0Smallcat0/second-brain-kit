@@ -97,23 +97,19 @@ class TrackerBusy(SystemExit):
     """A CLI write must be retried because another writer still holds the tracker."""
 
 
-def locked(wait=2.0, stale=30.0, lock=None, owner_alive=None):
+def locked(wait=2.0, stale=30.0):
     """Hold the tracker's lock file from load to save. Exclusive create, retry for `wait` seconds; a lock
     older than `stale` seconds is reclaimed. A writer that times out asks the caller to retry."""
-    if lock is None:
-        lock = path().with_suffix(".md.lock")
+    lock = path().with_suffix(".md.lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
     end = time.monotonic() + wait
     while True:
         try:
-            with lock.open("x", encoding="ascii") as holder:
-                if owner_alive:
-                    holder.write(str(os.getpid()))
+            os.close(os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
             return _Held(lock)
         except (FileExistsError, PermissionError):
             try:
-                if (time.time() - lock.stat().st_mtime > stale
-                        and not (owner_alive and owner_alive(lock.read_text(encoding="ascii").strip()))):
+                if time.time() - lock.stat().st_mtime > stale:
                     lock.unlink()
                     continue
             except OSError:

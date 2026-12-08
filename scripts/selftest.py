@@ -1711,90 +1711,6 @@ def slim_tests(tmp):
           and 'if to == "slim"' in asrc and "slim.daily(now)" in asrc, "")
 
 
-def alarm_delete_tests(tmp):
-    alarm = KIT / "entry" / "alarm.py"
-    home = tmp / "alarm-retirement"
-    home.mkdir()
-    env = {"SBK_HOME": str(home), "SBK_LEDGER": str(home / "ledger.md"),
-           "CLAUDE_CONFIG_DIR": str(home / "config")}
-    table = home / "alarms.md"
-    _, old, _ = run([alarm, "--add", "daily 09:00", "entry", "first task"], env=env)
-    old = old.strip()
-    _, first, _ = run([alarm, "--fire", old], env=env)
-    rc1, _, _ = run([alarm, "--del", old], env=env)
-    _, new, _ = run([alarm, "--add", "daily 10:00", "entry", "second task"], env=env)
-    new = new.strip()
-    _, second, _ = run([alarm, "--fire", new], env=env)
-    rc2, _, _ = run([alarm, "--del", old], env=env)
-    check("alarm: delayed deletion preserves the replacement and both manual firings reach the ledger",
-          rc1 == 0 and rc2 != 0 and old != new and "second task" in table.read_text(encoding="utf-8")
-          and "ledger L0001" in first and "ledger L0002" in second, (old, new, rc1, rc2, first, second))
-
-    retained = b"| A09 | annotation |\nlast line without a newline"
-    table.write_bytes(b"| A09 | daily 12:00 | entry | remove |\r\n" + retained)
-    rc, out, err = run([alarm, "--del", "A09", "A09"], env=env)
-    check("alarm: a repeated ID removes one alarm and preserves the original bytes of other lines",
-          rc == 0 and out.count("deleted ") == 1 and table.read_bytes().endswith(retained), (rc, out, err))
-    ambiguous = b"| A01 | daily 01:00 | entry | one |\n| A01 | daily 02:00 | entry | two |\n"
-    for label, data, ids in (("duplicate", ambiguous, ["A01"]), ("missing", ambiguous.splitlines(True)[0], ["A01", "A99"])):
-        table.write_bytes(data)
-        rc, out, err = run([alarm, "--del"] + ids, env=env)
-        check("alarm: a %s ID leaves the entire deletion pending" % label,
-              rc != 0 and table.read_bytes() == data, (rc, out, err))
-
-    importer = KIT / "scripts" / "import_existing.py"
-    table.write_text("| A08 | daily 09:00 | entry | old |\n| M03 | daily 10:00 | entry | old |\n", encoding="utf-8")
-    run([alarm, "--del", "A08", "M03"], env=env)
-    plan = home / "plan.json"
-    plan.write_text(json.dumps({"alarms": [{"id": rid, "when": "daily 11:00", "to": "entry", "text": "new task"}
-                                          for rid in ("A08", "M03", "A07")]}), encoding="utf-8")
-    rc, out, err = run([importer, plan, "--apply"], env=env)
-    stale, _, _ = run([alarm, "--del", "A08", "M03"], env=env)
-    check("alarm: importing reports retired IDs, imports unrelated IDs and a stale delete has no target",
-          rc != 0 and "A08" in out and "M03" in out and "retired" in out and stale != 0
-          and "| A07 |" in table.read_text(encoding="utf-8"), (rc, stale, out, err))
-    before = table.read_bytes()
-    plan.write_text(json.dumps({"alarms": [{"id": "Z01", "when": "daily 10:00",
-                                          "to": "entry", "text": "pending import"}]}), encoding="utf-8")
-    lock = home / "alarms.md.lock"
-    # An active writer can legitimately hold the table longer than the stale-lock cutoff.
-    lock.write_text(str(os.getpid()), encoding="ascii")
-    past = time.time() - 31
-    os.utime(str(lock), (past, past))
-    separate_ledger = dict(env, SBK_LEDGER=str(home / "other.md"))
-    busy, _, _ = run([importer, plan, "--apply"], env=separate_ledger)
-    held = table.read_bytes()
-    lock.unlink(missing_ok=True)
-    retry, out, err = run([importer, plan, "--apply"], env=separate_ledger)
-    check("alarm: import with a different tracker waits for the table lock and can retry",
-          busy != 0 and held == before and retry == 0 and "| Z01 |" in table.read_text(encoding="utf-8"),
-          (busy, retry, out, err))
-
-    original = (b"| A01 | daily 09:00 | entry | target |\n"
-                b"| A02 | once 2030-01-01 09:00 | entry | keep |\n")
-    # Interrupt the writer immediately after opening its output. A direct open already truncated the table.
-    interrupt = ("from pathlib import Path\nimport os, runpy, sys\n"
-                 "p = Path(os.environ['SBK_HOME']) / 'alarms.md'\n"
-                 "original_open = Path.open\n"
-                 "def cut(self, mode='r', *a, **kw):\n"
-                 "    f = original_open(self, mode, *a, **kw)\n"
-                 "    if 'w' in mode and (self == p or self.parent == p.parent and self.name.startswith('alarms.') and self.suffix == '.tmp'):\n"
-                 "        os._exit(73)\n"
-                 "    return f\n"
-                 "Path.open = cut\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')")
-    for i, args in enumerate((["--del", "A01"], ["--add", "daily 12:00", "entry", "new"],
-                              ["--prune"], [plan, "--apply"])):
-        case = home / str(i)
-        (case / "state").mkdir(parents=True)
-        (case / "state" / "alarms.json").write_text('{"A02":"2030-01-01T09:00"}', encoding="utf-8")
-        path = case / "alarms.md"
-        path.write_bytes(original)
-        rc, out, err = run(["-c", interrupt, importer if "--apply" in args else alarm] + args,
-                           env=dict(env, SBK_HOME=str(case), SBK_LEDGER=str(case / "ledger.md")))
-        check("alarm: interrupted %s preserves the original table" % ("import" if "--apply" in args else args[0]),
-              rc == 73 and path.read_bytes() == original, (rc, path.stat().st_size, out, err))
-
-
 def refusal_tests(tmp):
     """entry/handover.py refused(): a session whose last reply the API refused for a reason that repeats on every
     later turn (reasoning_extraction) is renewed by the alarm tick; any other last reply leaves it alone."""
@@ -2563,13 +2479,12 @@ def main():
                                ["--add", "daily 06:05", "study", "racer two"])]
         for proc in racers:
             proc.communicate(timeout=60)
-        after = [line for line in (home / "alarms.md").read_text(encoding="utf-8").splitlines()
-                 if line != "<!-- retired alarm A02 -->"]
+        after = (home / "alarms.md").read_text(encoding="utf-8").splitlines()
         check("alarm: --del with two --add at the same moment removes that row only and loses neither new one",
               [p.returncode for p in racers] == [0, 0, 0] and len(after) == len(before) + 1
               and [l for l in before if not l.startswith("| A02 |")] == [l for l in after if "racer" not in l]
               and sum("racer" in l for l in after) == 2, "\n".join(after))
-        lock = home / "alarms.md.lock"
+        lock = home / "ledger.md.lock"
         lock.write_text("", encoding="utf-8")
         waiter = subprocess.Popen([sys.executable, str(A), "--del", "A01"], env=race_env, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE)
@@ -2595,8 +2510,7 @@ def main():
               "CE1: inbox of study" in out and "never fires" in out and "CE-2:" not in out, out + err)
         rc, out, err = run([A, "--del", "CE1", "CE-2"], env=env)
         check("alarm: --del removes a two-letter id and an unreadable-id row, nothing else",
-              rc == 0 and (home / "alarms.md").read_text(encoding="utf-8").splitlines()
-              == ["<!-- retired alarm CE1 -->"] + same.splitlines(), out + err)
+              rc == 0 and (home / "alarms.md").read_text(encoding="utf-8").splitlines() == same.splitlines(), out + err)
 
         # ---- Full plan: maintenance, monthly rows, computer off, live routing (session.py), wake limits ----
         hw = tmp / "home-wake"
@@ -4183,7 +4097,6 @@ def main():
         asleep_mode_tests(tmp)
         v8_tests(tmp, cfg)
         slim_tests(tmp)
-        alarm_delete_tests(tmp)
         refusal_tests(tmp)
 
         # ---- vault tools ----

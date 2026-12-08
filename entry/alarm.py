@@ -10,7 +10,7 @@
     alarm.py --add "WHEN" TO "TEXT"            add a row with the next free A-id (taken under a lock, so two
                                             sessions adding at once never get the same id); prints the id
     alarm.py --del A07 [A08 ...]               delete those rows and no other, under the same lock; prints each
-                                            removed line (to replace a row: --add successfully before --del)
+                                            removed line (to change a row: --del it, then --add)
 
 Table rows:   | A01 | daily 21:00 | entry | text |
               | A02 | weekly mon 09:00 | study | text |
@@ -81,15 +81,10 @@ LATE = datetime.timedelta(minutes=20)     # fired this much after its time: mark
 FIRST_SIGHT = datetime.timedelta(minutes=10)
 MAX_ROWS = 20
 ROW_ID = re.compile(r"^[A-Za-z]+\d+$")     # A01, M01, CE1
-RETIRED_ID = re.compile(r"^<!-- retired alarm ([A-Za-z]+\d+) -->$")
 
 
 def alarms_file():
     return send.home() / "alarms.md"
-
-
-def table_lock():
-    return ledger.locked(lock=alarms_file().with_suffix(".md.lock"), owner_alive=session.pid_alive)
 
 
 def state_file():
@@ -139,19 +134,15 @@ def load_state():
     return state
 
 
-def replace_text(path, text, newline=None):
+def save_state(st):
+    path = state_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".%d.tmp" % os.getpid())
     try:
-        with tmp.open("w", encoding="utf-8", newline=newline) as out:
-            out.write(text)
+        tmp.write_text(json.dumps(st, indent=1), encoding="utf-8")
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
-
-
-def save_state(st):
-    replace_text(state_file(), json.dumps(st, indent=1))
 
 
 def _month_before(now, day):
@@ -854,11 +845,6 @@ def listing(now, to=None):
         print("WARNING: more than %d rows" % warn)
 
 
-def retired_ids(lines):
-    matches = (RETIRED_ID.fullmatch(line.strip()) for line in lines)
-    return {match[1] for match in matches if match}
-
-
 def add(when, to, text, now):
     """Append | Ann | WHEN | TO | TEXT | with the next free A-number. Ids were taken by reading the last row,
     and sessions adding rows at the same minute took the same id."""
@@ -868,11 +854,11 @@ def add(when, to, text, now):
     if not to.strip() or not text.strip():
         print("TO and TEXT must not be empty")
         return None
-    with table_lock():
+    with ledger.locked():
         p = alarms_file()
         lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
         # ids in the fired state count too: a pruned row's id given out again would carry its old fired time
-        ids = {r["id"] for r in read_rows()} | retired_ids(lines) | set(load_state())
+        ids = [r["id"] for r in read_rows()] + list(load_state())
         nums = [int(i[1:]) for i in ids if i[:1] == "A" and i[1:].isdigit()]
         rid = "A%02d" % (max(nums, default=0) + 1)
         row = "| %s | %s | %s | %s |" % (rid, when.strip(), to.strip(), " ".join(text.split()))
@@ -881,14 +867,14 @@ def add(when, to, text, now):
             lines += ["", "| id | when | to | text |", "|---|---|---|---|", row]
         else:
             lines.insert(last + 1, row)
-        replace_text(p, "\n".join(lines) + "\n")
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(rid)
     return rid
 
 
 def prune(now):
     """Remove one-time rows whose schedule matches the recorded firing time, on an explicit prune."""
-    with table_lock():
+    with ledger.locked():
         st = load_state()
         p = alarms_file()
         if not p.exists():
@@ -903,7 +889,7 @@ def prune(now):
                     continue
             keep.append(line)
         if dropped:
-            replace_text(p, "\n".join(keep) + "\n")
+            p.write_text("\n".join(keep) + "\n", encoding="utf-8")
     return "removed %d fired one-time rows" % dropped
 
 
@@ -911,39 +897,27 @@ def delete(ids):
     """Delete the rows with these ids and nothing else, under the lock add() takes. With no command for this,
     a session copied the table, edited the copy and wrote the whole file back, which dropped a row another
     session had added meanwhile. Prints every removed line; False when an id has no row."""
-    ids = list(dict.fromkeys(ids))
     gone = {}
-    with table_lock():
+    with ledger.locked():
         p = alarms_file()
-        lines, keep = [], []
-        if p.exists():
-            with p.open(encoding="utf-8", newline="") as src:
-                lines = src.readlines()
-        for line in lines:
+        keep = []
+        for line in p.read_text(encoding="utf-8").splitlines() if p.exists() else []:
             s = line.strip()
             cells = [c.strip() for c in s.strip("|").split("|")] if s.startswith("|") else [""]
             first = cells[0]
             # a row the runner cannot read (unread_rows) can be removed too; the header and the rule line cannot
-            if first in ids and len(cells) >= 4 and (ROW_ID.match(first) or due_time(cells[1], datetime.datetime.now())):
+            if first in ids and (ROW_ID.match(first) or len(cells) >= 4 and due_time(cells[1], datetime.datetime.now())):
                 gone.setdefault(first, []).append(line)
             else:
                 keep.append(line)
-        retired = retired_ids(lines)
-        for rid in ids:
-            if rid not in gone:
-                print("no such alarm: " + rid)
-            elif rid in retired:
-                print("retired alarm id: " + rid)
-            elif len(gone[rid]) > 1:
-                print("ambiguous alarm id: " + rid)
-        if any(rid in retired or len(gone.get(rid, [])) != 1 for rid in ids):
-            return False
-        # Reserve each importable ID in the same atomic write that removes its row.
-        markers = ["<!-- retired alarm %s -->\n" % rid for rid in ids if ROW_ID.fullmatch(rid)]
-        replace_text(p, "".join(markers + keep), newline="")
+        if gone:
+            p.write_text("\n".join(keep) + "\n", encoding="utf-8")
     for rid in ids:
-        print("deleted " + gone[rid][0].rstrip("\r\n"))
-    return True
+        for line in gone.get(rid, []):
+            print("deleted " + line)
+        if rid not in gone:
+            print("no such alarm: " + rid)
+    return all(rid in gone for rid in ids)
 
 
 def loop(every):
