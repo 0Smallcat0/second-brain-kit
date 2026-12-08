@@ -1696,6 +1696,15 @@ def data_loss_tests(tmp):
         check("slim: retry after an inbox rewrite failure archives the line once",
               archived and archive.read_bytes() == line and not inbox.read_bytes().strip())
 
+        second = b"- [x] L0002 | 2000-01-01T12:05 | done\n"
+        quoted = b"- [x] L0001 | 2000-01-01T12:00 | quoted: " + second
+        inbox.write_bytes(quoted)
+        slim.inbox("topic")
+        inbox.write_bytes(second)
+        slim.inbox("topic")
+        check("slim: a row quoted inside another task gets its own archive line",
+              archive.read_bytes() == line + quoted + second and not inbox.read_bytes().strip())
+
         # Start the second delivery after the first has read the inbox. Release the first
         # when the second has written its line or is waiting for the writer's lock.
         waiting, release = Event(), Event()
