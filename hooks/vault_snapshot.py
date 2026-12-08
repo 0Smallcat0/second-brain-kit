@@ -29,19 +29,21 @@ def git(vault, *args, timeout=20):
 def changed_files(vault):
     out = git(vault, "status", "--porcelain", "-z", "--untracked-files=all").stdout
     files = []
-    parts = out.split("\0")
-    i = 0
-    while i < len(parts):
-        e = parts[i]
-        i += 1
+    to_add = []
+    parts = iter(out.split("\0"))
+    for e in parts:
         if len(e) < 4:
             continue
         status, name = e[:2], e[3:]
         if "R" in status or "C" in status:
-            i += 1  # the old name follows
+            old = next(parts)
+            if "R" in status and not any(s in old for s in SKIP) and not os.path.lexists(vault / old):
+                files.append(old)  # include the vanished source in the path-limited commit
         if not any(s in name for s in SKIP):
             files.append(name)
-    return files
+            if status[0] != "D" or os.path.lexists(vault / name):
+                to_add.append(name)
+    return files, to_add
 
 
 def main():
@@ -54,18 +56,19 @@ def main():
     vault = find_vault(data.get("cwd") or os.getcwd())
     if not vault or not (vault / ".git").exists():
         return
-    files = changed_files(vault)
+    files, to_add = changed_files(vault)
     if not files:
         return
     if m != "warn":
         log("vault_snapshot", "%s: would commit %d file(s)" % (m, len(files)))
         return
-    r = git(vault, "add", "--", *files)
-    if r.returncode != 0:
-        log("vault_snapshot", "add failed: %s" % r.stderr.strip()[:200])
-        return
+    if to_add:
+        r = git(vault, "--literal-pathspecs", "add", "--", *to_add)
+        if r.returncode != 0:
+            log("vault_snapshot", "add failed: %s" % r.stderr.strip()[:200])
+            return
     msg = "snapshot %s: %d file(s)" % (time.strftime("%Y-%m-%d %H:%M"), len(files))
-    r = git(vault, "commit", "-q", "-m", msg, "--", *files, timeout=40)
+    r = git(vault, "--literal-pathspecs", "commit", "-q", "-m", msg, "--", *files, timeout=40)
     if r.returncode == 0:
         log("vault_snapshot", "committed %d file(s)" % len(files))
     else:

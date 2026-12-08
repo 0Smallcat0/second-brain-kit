@@ -1137,6 +1137,8 @@ def v8_tests(tmp, cfg):
         g("init", "-q")
         g("config", "user.name", "t")
         g("config", "user.email", "t@localhost")
+        (v / "remove.md").write_text("remove\n", encoding="utf-8")
+        (v / "rename.md").write_text("rename\n", encoding="utf-8")
         g("add", ".")
         g("commit", "-q", "-m", "init", "--no-verify")
         nt.write_text(nt.read_text(encoding="utf-8") + "an addition\n", encoding="utf-8")
@@ -1152,6 +1154,14 @@ def v8_tests(tmp, cfg):
         rc, out, err = run([H / "vault_snapshot.py"], {"cwd": str(v), "hook_event_name": "Stop"}, dict(env, SBK_MODE_VAULT_SNAPSHOT="off"))
         check("v8 item 13: mode off commits nothing", g("rev-list", "--count", "HEAD").stdout.strip() == after, err)
         g("checkout", "--", ".")
+        g("rm", "--", "remove.md").check_returncode()
+        g("mv", "rename.md", "renamed.md").check_returncode()
+        nt.write_text(nt.read_text(encoding="utf-8") + "together\n", encoding="utf-8")
+        rc, out, err = run([H / "vault_snapshot.py"], {"cwd": str(v), "hook_event_name": "Stop"}, env)
+        check("vault snapshot commits a staged deletion, both sides of a rename, and a working-tree edit together",
+              rc == 0 and int(g("rev-list", "--count", "HEAD").stdout) == int(after) + 1
+              and g("status", "--porcelain").stdout == ""
+              and g("show", "HEAD:renamed.md").stdout == "rename\n", err)
     check("v8 item 13: it never pushes, and AGENTS.md's 'Before you stop' names it",
           "push" not in re.sub(r"never pushes|no push|nothing is pushed", "", (H / "vault_snapshot.py").read_text(encoding="utf-8")).lower().split("def ")[1]
           and "`vault_snapshot`" in ag, "")
