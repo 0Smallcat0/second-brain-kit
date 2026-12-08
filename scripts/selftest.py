@@ -1689,9 +1689,6 @@ def refusal_tests(tmp):
     jl(stuck, [user("q"), asst("Thinking: ..."), asst("", "reasoning_extraction"), user("again?")])
     jl(fine, [user("q"), asst("", "reasoning_extraction"), user("again"), asst("answered")])
     jl(other, [user("q"), asst("", "some_other_category")])
-    words = tmp / "ref_words.md"
-    words.write_text("- keep this line\n- Thinking: leaked reasoning\n- API Error: refused\n"
-                     "- note about reasoning_extraction\n- keep too\n", encoding="utf-8")
     code = ("import sys, json, time; sys.path.insert(0, %r); import handover, session\n"
             "paths = {'s1': %r, 's2': %r}\n"
             "session.rows_all = lambda: [dict(name='stuck', sessionId='s1', alive=True, status='idle', kind='background', id='s1'),\n"
@@ -1700,12 +1697,11 @@ def refusal_tests(tmp):
             "handover.transcript = lambda sid: paths.get(sid)\n"
             "session.dry = lambda: True\n"
             "a = [handover.last_refusal(%r), handover.last_refusal(%r), handover.last_refusal(%r)]\n"
-            "handover._strip_leak(%r)\n"
-            "first = handover.refused(1000000.0)\n"
+            "first, _ = handover.refused(1000000.0)\n"
             "open(%r, 'w').write(json.dumps({'stuck': 1000000.0}))\n"
-            "again = handover.refused(1000000.0 + 600)\n"
+            "again, _ = handover.refused(1000000.0 + 600)\n"
             "print(json.dumps([a, first, again]))"
-            % (str(KIT / "entry"), str(stuck), str(fine), str(stuck), str(fine), str(other), str(words),
+            % (str(KIT / "entry"), str(stuck), str(fine), str(stuck), str(fine), str(other),
                str(hr / "state" / "refusal_renew.json")))
     rc, out, err = run(["-c", code], env={"SBK_HOME": str(hr)})
     try:
@@ -1718,13 +1714,58 @@ def refusal_tests(tmp):
           "within refusal_renew_min of its renewal it is left for the entry",
           "RENEWED (dry run): stuck" in first and "fine" not in first and "busy" not in first
           and "again within 60 min" in again and "RENEWED" not in again, out + err)
-    w = words.read_text(encoding="utf-8")
-    check("refused: the words file the fresh one reads loses the leaked reasoning and the refusal notices",
-          "keep this line" in w and "keep too" in w and "Thinking:" not in w and "API Error" not in w
-          and "reasoning_extraction" not in w, w)
-    asrc = (KIT / "entry" / "alarm.py").read_text(encoding="utf-8")
-    check("refused: the alarm tick calls handover.refused() before handover.due()",
-          0 < asrc.index("handover.refused(now.timestamp())") < asrc.index("handover.due(now.timestamp())"), "")
+    # Two refusals and a written, ordinary hand-over compete in the same real tick.
+    names = ("first", "second", "ready")
+    owner_text = "Explain reasoning_extraction.\n- API Error: is an example."
+    peer_text = "Peer context about reasoning_extraction."
+    project = tmp / "refusal-config" / "projects" / "sample"
+    project.mkdir(parents=True)
+    for name in names:
+        folder = hr / "managers" / name
+        folder.mkdir(parents=True)
+        (folder / "task.md").write_text("Work in progress\n", encoding="utf-8")
+        records = [user(owner_text), {"type": "user", "isMeta": True, "origin": {"kind": "peer", "body": peer_text}},
+                   asst("ordinary reply"), asst("Thinking: private heading\nprivate continuation"),
+                   asst("API Error: refused", "reasoning_extraction")]
+        jl(project / (name + ".jsonl"), records if name != "ready" else [asst("ready")])
+    (hr / "state" / "handover_due.json").write_text(json.dumps({"ready": {"ts": 1, "session": "ready"}}), encoding="utf-8")
+    (hr / "config.json").write_text(json.dumps({"routing": "live", "handover_per_tick": 1}), encoding="utf-8")
+    simulation = """
+import alarm, datetime, handover, session
+from unittest.mock import Mock
+names = ('first', 'second', 'ready')
+rows = [dict(name=n, id=n, sessionId=n, alive=True, status='idle', kind='background') for n in names]
+session.rows_all = lambda: list(rows)
+stops = []
+def command(args, **kwargs):
+    if args[0] == 'stop':
+        stops.append(args[1])
+        rows[:] = [r for r in rows if r['id'] != args[1]]
+    return 0, ''
+def start(name, *args, **kwargs):
+    rows.append(dict(name=name, id='new-' + name, sessionId='new-' + name, alive=True, status='idle', kind='background'))
+    return 0
+session.run_claude = command
+session.open_session = start
+session.archive_cloud = Mock()
+for key in ('dedupe', 'prune', 'cloud_tidy'):
+    setattr(session, key, Mock(return_value=[]))
+for key in ('keep_entry', 'drain', 'owner_words', 'stuck', 'report'):
+    setattr(alarm, key, Mock(return_value=''))
+alarm.tick(datetime.datetime.now())
+print('stops=' + ','.join(stops))
+"""
+    env = {"SBK_HOME": str(hr), "CLAUDE_CONFIG_DIR": str(project.parent.parent),
+           "SBK_LEDGER": str(hr / "ledger.md"), "SBK_SESSION_DRYRUN": "0"}
+    rc, out, err = run(["-c", simulation], env=env, cwd=KIT / "entry")
+    check("refused: two refused sessions and a ready hand-over share one replacement per tick",
+          rc == 0 and "stops=first" == out.strip().splitlines()[-1]
+          and (hr / "state" / "handover_due.json").exists(), (out.strip().splitlines() or [err])[-1])
+    exported = hr / "managers" / "first" / "old-first-words.md"
+    w = exported.read_text(encoding="utf-8") if exported.exists() else ""
+    check("refused: the renewal preserves owner and peer messages verbatim and omits whole affected assistant replies",
+          rc == 0 and owner_text in w and peer_text in w and "ordinary reply" in w
+          and "private heading" not in w and "private continuation" not in w and "API Error: refused" not in w, w)
 
 
 def main():

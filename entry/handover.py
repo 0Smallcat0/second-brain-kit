@@ -197,7 +197,7 @@ def worker_wait(path, now=None):
     return ("%d background task(s) still running (%s)" % (len(young), ", ".join(young[:5]))) if young else ""
 
 
-def words(path, out, replies=20):
+def words(path, out, replies=20, omit_refusal_replies=False):
     """The user's words, messages from other sessions (the entry), and the last replies, oldest first."""
     mine, other, said = [], [], []
     for rec in iter_records(path):
@@ -217,9 +217,12 @@ def words(path, out, replies=20):
             if isinstance(c, str) and c.strip() and not c.startswith(HAND[:40]):
                 other.append(c.strip()[:3000])
         if rec.get("type") == "assistant":
-            for b in (rec.get("message") or {}).get("content") or []:
-                if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip():
-                    said.append(b["text"].strip()[:1500])
+            texts = [b["text"].strip() for b in (rec.get("message") or {}).get("content") or []
+                     if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip()]
+            if omit_refusal_replies and any(t.startswith(("Thinking:", "API Error:")) or
+                                            "reasoning_extraction" in t for t in texts):
+                continue
+            said.extend(t[:1500] for t in texts)
     parts = ["# Words carried over from conversation %s" % Path(path).stem,
              "", "## The user's own words (verbatim, oldest first)", ""]
     parts += ["%d. %s" % (i + 1, m) for i, m in enumerate(mine)] or ["(none)"]
@@ -303,12 +306,12 @@ def run(name, wait_min=None):
     return with_lost(res, lost)
 
 
-def replace(name, old):
+def replace(name, old, omit_refusal_replies=False):
     """Steps b to d: keep the words, stop and remove the old conversation, start the fresh one."""
     d = session.folder(name)
     src = transcript(old["sessionId"])
     out = d / ("old-%s-words.md" % old["id"])
-    n = words(src, out) if src else 0
+    n = words(src, out, omit_refusal_replies=omit_refusal_replies) if src else 0
     acct = old.get("account", "")  # the row's account: its stop, rm and cloud row are there
     session.run_claude(["stop", old["id"]], timeout=60, account=acct)
     for _ in range(30):
@@ -380,7 +383,7 @@ def unflag(name):
         write_due(d)
 
 
-def due(now=None):
+def due(now=None, allow_replacement=True):
     """Background sessions that hooks/requests_reinject.py flagged as above the threshold. A flagged session
     was already told to write its hand-over; it is replaced when (a) it is still the flagged conversation,
     (b) its task.md changed after the flag, (c) it is not working, and (d) its transcript has been quiet for
@@ -436,7 +439,7 @@ def due(now=None):
         if not busy and src and now - src.stat().st_mtime < quiet and now - float(rec.get("ts", 0)) < max_wait:
             out.append("%s: active less than %g minutes ago, waits" % (name, quiet / 60))
             continue
-        if done >= per_tick:
+        if not allow_replacement or done >= per_tick:
             out.append("%s: ready, replaced on the next tick (%d per tick)" % (name, per_tick))
             continue
         done += 1
@@ -479,22 +482,10 @@ def last_refusal(path, chunk=1 << 18):
     return ""
 
 
-def _strip_leak(out):
-    """Drop the leaked reasoning text and the refusal notices from the words file the fresh one reads."""
-    p = Path(out)
-    try:
-        lines = p.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return
-    keep = [l for l in lines if not l.startswith("- Thinking:") and "reasoning_extraction" not in l
-            and not l.startswith("- API Error:")]
-    p.write_text("\n".join(keep) + "\n", encoding="utf-8")
-
-
 def refused(now=None):
-    """Renew every running session (the entry too) whose last reply was a sticky refusal: it cannot answer
-    anything any more, so the hand-over request would be refused as well; its words and task.md carry over.
-    At most once per session per config "refusal_renew_min" (default 60)."""
+    """Return the status and whether a refusal renewal took this tick's replacement slot."""
+    if int(session.cfg().get("handover_per_tick", 1)) <= 0:
+        return "", False
     now = now or time.time()
     try:
         done = json.loads((send.home() / "state" / REFUSED).read_text(encoding="utf-8"))
@@ -515,26 +506,22 @@ def refused(now=None):
             continue
         if session.dry():
             out.append("RENEWED (dry run): %s, last reply refused (%s)" % (name, cat))
-            continue
+            return "; ".join(out), True
         done[name] = now
         try:
             (send.home() / "state" / REFUSED).write_text(json.dumps(done, indent=1), encoding="utf-8")
         except Exception:
             pass
-        orig = globals()["words"]
-        try:
-            globals()["words"] = lambda s, o, replies=20: (orig(s, o, replies), _strip_leak(o))[0]
-            lost = carry_dropped(name)
-            res = with_lost(replace(name, r), lost)
-        finally:
-            globals()["words"] = orig
+        lost = carry_dropped(name)
+        res = with_lost(replace(name, r, omit_refusal_replies=True), lost)
         unflag(name)
         send.deliver(name, "You were renewed by the alarm tick because the earlier conversation %s was refused by "
                      "the API (%s) on every reply. Its last visible text likely copied its reasoning (e.g. a "
                      "'Thinking:' label): keep visible text to plain status lines. Answer anything in its words "
                      "file that got no reply." % (r["id"], cat), "ALARM")
         out.append(res + " (last reply refused: %s)" % cat)
-    return "; ".join(out)
+        return "; ".join(out), True
+    return "; ".join(out), False
 
 
 def flag_large(flags, rows, now):

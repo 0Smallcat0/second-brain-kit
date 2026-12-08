@@ -800,10 +800,10 @@ def tick(now):
         print("report: %d line(s) sent to the entry" % told.count("\n- "))
     if session.cfg().get("routing") == "live" or (send.home() / "state" / "handover_due.json").exists():
         import handover  # also flags running sessions above the hand-over size (no prompt needed)
-        dead = handover.refused(now.timestamp())  # a session the API refuses on every reply (12-02)
+        dead, attempted = handover.refused(now.timestamp())
         if dead:
             print("refused: " + dead)
-        res = handover.due(now.timestamp())
+        res = handover.due(now.timestamp(), allow_replacement=not attempted)
         if res:
             print("handover: " + res)
     try:  # one row per topic, with its name, in the Claude app's list too (rows a renewal or resume left)
