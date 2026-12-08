@@ -2263,6 +2263,11 @@ def main():
         jl(rt, [u0, tl("e1", "Edit", ed, 100), result()])
         rc, out, _ = run([RN], stop_b, envr)
         check("report_notice: ... and for an Edit of the list", rc == 0 and '"decision": "block"' in out, out)
+        failed = result()
+        failed["message"]["content"][0].update(is_error=True, content="No matching text.")
+        jl(rt, [u0, tl("t1", "Edit", ed, 100), failed])
+        rc, out, _ = run([RN], stop_b, envr)
+        check("report_notice: Stop passes when the only to-do Edit failed", rc == 0 and out.strip() == "", out)
 
         def res(tid, ago):
             r = result()

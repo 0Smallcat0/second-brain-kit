@@ -405,7 +405,7 @@ def tail(path, size=3000000):
             yield rec
 
 
-def steps(records, urls=None, skip_id=None, todo=None):
+def steps(records, urls=None, skip_id=None, todo=None, failed_edits=()):
     """Walk transcript records: yields ("turn", ts, text) at each user message, ("step", ts, what) for a step the
     user can see, ("told", ts, "") for a message to the entry or this hook's Stop request (asked). SKIP_ID: the tool
     call being judged right now. TODO: the shell calls the step-time check logged as to-do writes (todo_ids); None =
@@ -426,6 +426,8 @@ def steps(records, urls=None, skip_id=None, todo=None):
                 yield "told", ts, ""
                 continue
             name = str(b.get("name") or "")
+            if name == "Edit" and isinstance(b.get("id"), str) and b["id"] in failed_edits:
+                continue
             what = classify(name, b.get("input"), urls,
                             (b.get("id") in todo) if todo is not None and name in SHELL_TOOLS else None)
             if what:
@@ -500,11 +502,18 @@ def unlogged_writes(records, todo):
 
 def untold(records, todo=None):
     """The steps of the last turn that came after its last message to the entry (TODO as in steps)."""
+    records = list(records)
+    failed_edits = set()
+    for rec in records:
+        content = (rec.get("message") or {}).get("content") if rec.get("type") == "user" else None
+        for b in content if isinstance(content, list) else ():
+            if (isinstance(b, dict) and b.get("type") == "tool_result" and b.get("is_error") is True
+                    and isinstance(b.get("tool_use_id"), str) and b["tool_use_id"]):
+                failed_edits.add(b["tool_use_id"])
     if todo is not None:
-        records = list(records)
         todo = set(todo) | unlogged_writes(records, todo)
     left = []
-    for kind, _, what in steps(records, todo=todo):
+    for kind, _, what in steps(records, todo=todo, failed_edits=failed_edits):
         if kind == "turn" or kind == "told":
             left = []
         else:
