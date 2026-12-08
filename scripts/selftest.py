@@ -596,20 +596,21 @@ def learn_loop_tests(tmp, cfg):
           and "preferences written: 2" in out and "corrections this week:" in out and "same kind again" in out, out + err)
     # 6. a hook's quote of older words is not written as new words; a long note moves its reviewed lines to the archive
     (cc / "hooks").mkdir(exist_ok=True)
-    (cc / "hooks" / "quote_hook.py").write_text('R = "本人 10-27「範例原話」：…"\n', encoding="utf-8")
-    rc, out, err = run([LE, "add", "correction", "自加限制", "範例原話", "--now", "2026-12-20"],
+    quoted = "（我自己發現的）合計少了一列。"
+    (cc / "hooks" / "quote_hook.py").write_text('R = "10-27「%s」"\n' % quoted, encoding="utf-8")
+    rc, out, err = run([LE, "add", "correction", "自加限制", quoted, "--now", "2026-12-20"],
                        env=dict(envl, CLAUDE_CONFIG_DIR=str(cc)))
     check("learn: words a hook prints as the user's of another day are written as that, not as new words",
-          rc == 0 and "「（hook 引的 10-27 原話，不是新話）範例原話」" in note.read_text(encoding="utf-8"), out + err)
-    rc, out, err = run([LE, "add", "correction", "自加限制", "範例原話", "--now", "2026-10-27"],
+          rc == 0 and ("「（hook 引的 10-27 原話，不是新話）%s」" % quoted) in note.read_text(encoding="utf-8"), out + err)
+    rc, out, err = run([LE, "add", "correction", "自加限制", quoted, "--now", "2026-10-27"],
                        env=dict(envl, CLAUDE_CONFIG_DIR=str(cc)))
     check("learn: the same words on the day the hook dates them are the user's words", rc == 0 and out.startswith(
-        "- 2026-10-27 | 糾正 | 自加限制 | 「範例原話」"), out + err)
-    for words, marked in (("（A02 worker 自己發現）時間寫錯", True), ("自己發現：照報告改了規則", True),
-                          ("（本人沒糾正，主管自己發現）刪了檔", True), ("你要自己發現問題", False)):
-        rc, out, err = run([LE, "add", "correction", "kind-self", words, "--now", "2026-12-20"], env=envl)
-        check("learn: the AI's own find is marked as not the user's words, the user's words are not: %s" % words,
-              rc == 0 and ("「（非本人原話）%s」" % words in out) == marked and (marked or "「%s」" % words in out), out + err)
+        "- 2026-10-27 | 糾正 | 自加限制 | 「%s」" % quoted), out + err)
+    for source, words in (("self-found", "（AI 自己發現）時間寫錯"), ("self-found", "I spotted the wrong subtotal."),
+                          ("self-found", "（本人沒糾正）少了一列"), ("correction", "（我自己發現的）你漏算一列。")):
+        rc, out, err = run([LE, "add", source, "kind-self", words, "--now", "2026-12-20"], env=envl)
+        expected = ("AI 自查 | kind-self | 「（非本人原話）" if source == "self-found" else "糾正 | kind-self | 「") + words + "」"
+        check("learn: record the supplied source and words", rc == 0 and out.rstrip().endswith(expected), out + err)
     with note.open("a", encoding="utf-8") as f:
         for i in range(420):
             f.write("- 2026-12-%02d | 糾正 | kind-%d | 「%s」\n" % (14 + i % 6, i % 9, "長" * 80))
@@ -622,13 +623,13 @@ def learn_loop_tests(tmp, cfg):
           len(t) <= 26000 and "status: archived" in a_t and 'summary: "[[03-01 和 AI 協作]]' in a_t and "[[03-01 和 AI 協作-較早的紀錄]]" in t
           and a_t.find("沒驗證就說做完") < a_t.find("kind-0 |") and "kind-new" in t, "%d %d" % (len(t), len(a_t)))
     mark = json.loads((h / "state" / "learn_review.json").read_text(encoding="utf-8"))
-    n_note = sum(1 for l in t.splitlines() if l.startswith("- 2026-") and ("| 糾正 |" in l or "| 做對 |" in l))
+    n_note = sum(1 for l in t.splitlines() if l.startswith("- 2026-") and ("| 糾正 |" in l or "| 做對 |" in l or "| AI 自查 |" in l))
     check("learn: the review mark moves back by the lines moved (the one unreviewed line is still after it)",
           mark.get("entries") == n_note - 1, "%s %d" % (mark, n_note))
     rc, out, err = run([LE, "stats", "--now", "2026-12-20"], env=envl)
     st = json.loads(out) if rc == 0 else {}
     check("learn: stats count the archive's lines too (nothing lost by the move)",
-          st.get("lines") == 6 + 2 + 4 + 420 + 1 and st.get("corrections") == 5 + 2 + 4 + 420 + 1, out + err)
+          st.get("lines") == 6 + 2 + 4 + 420 + 1 and st.get("corrections") == 5 + 2 + 1 + 420 + 1, out + err)
 
 
 def v8_tests(tmp, cfg):
