@@ -945,13 +945,20 @@ def v8_tests(tmp, cfg):
                                                                         "usage": {"input_tokens": 10, "cache_read_input_tokens": 160000,
                                                                                   "cache_creation_input_tokens": 5, "output_tokens": 5}}}])
     put_cfg(handover_tokens=150000)
+    task = hm / "task.md"
+    task.write_text("# previous hand-over\n", encoding="utf-8")
+    os.utime(task, (1_600_000_000, 1_600_000_000))
     rc, out, err = run([H / "requests_reinject.py"], {"cwd": str(v), "hook_event_name": "UserPromptSubmit", "session_id": "old1",
                                                       "transcript_path": str(big), "prompt": "next"}, env)
     hf = hm / "state" / "handover.json"
     check("v8 item 5: the hand-over notice names the fixed task.md (not 'this folder') and writes state/handover.json",
           "task.md" in out and "this folder" not in out and hf.exists()
           and json.loads(hf.read_text(encoding="utf-8")).get("main", {}).get("task", "").endswith("task.md"), out + err)
-    (hm / "task.md").write_text("# task\n- [ ] x\n", encoding="utf-8")
+    rc, out, err = run([H / "requests_reinject.py"], {"cwd": str(v), "hook_event_name": "SessionStart",
+                                                      "source": "startup", "session_id": "early"}, env)
+    check("hand-over: starting before task.md is updated leaves the hand-over unclaimed",
+          rc == 0 and not out.strip() and not json.loads(hf.read_text(encoding="utf-8"))["main"].get("picked"), out + err)
+    task.write_text("# task\n- [ ] x\n", encoding="utf-8")
     rc, out, err = run([H / "requests_reinject.py"], {"cwd": str(v), "hook_event_name": "SessionStart", "source": "startup",
                                                       "session_id": "new1"}, env)
     check("v8 item 5: a new conversation in the notes folder is told 'A hand-over is waiting' and which files to read",

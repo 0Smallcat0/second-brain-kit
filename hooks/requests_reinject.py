@@ -23,6 +23,7 @@ having to say anything.
 import json
 import os
 import re
+import stat
 import sys
 import time
 from pathlib import Path
@@ -141,6 +142,14 @@ def write_hand(d):
         pass
 
 
+def task_mtime_ns(task):
+    try:
+        info = task.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return info.st_mtime_ns if stat.S_ISREG(info.st_mode) else None
+
+
 def handover_pickup(data):
     scope, _ = scope_of(data.get("cwd") or os.getcwd())
     if not scope or data.get("source") not in ("startup", "clear"):
@@ -151,7 +160,8 @@ def handover_pickup(data):
         return
     if time.time() - float(rec.get("ts", 0)) > HAND_DAYS * 86400:
         return
-    if not Path(rec.get("task", "")).exists():
+    mtime = task_mtime_ns(Path(rec.get("task", "")))
+    if mtime is None or mtime == rec.get("previous_mtime_ns"):
         return
     rec["picked"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     hand[scope] = rec
@@ -225,7 +235,7 @@ def handover_notice(data, sid):
     if scope:
         hand = read_hand()
         hand[scope] = {"task": str(task), "words": saved, "date": time.strftime("%Y-%m-%d"),
-                       "ts": time.time(), "session": sid}
+                       "ts": time.time(), "session": sid, "previous_mtime_ns": task_mtime_ns(task)}
         write_hand(hand)
         where = "the hand-over file %s (create it if missing)" % task
         close = ("Then tell the user, in one line in their language, to start a new conversation: it picks "
