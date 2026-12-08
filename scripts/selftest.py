@@ -1898,13 +1898,22 @@ def main():
         rc, out, err = run([A, "--add", "daily 08:00", "study", "check the course page"], env=env)
         rc2, out2, err2 = run([A, "--add", "once 2030-01-01 09:00", "entry", "second row"], env=env)
         tab = (home / "alarms.md").read_text(encoding="utf-8")
-        check("alarm: --add takes the next free id each time", out.strip() == "A03" and out2.strip() == "A04"
-              and "| A03 | daily 08:00 | study | check the course page |" in tab, out + err + out2 + err2 + tab)
+        check("alarm: --add takes the next free id each time, never the id of a pruned row (its fired time would carry over)",
+              out.strip() == "A04" and out2.strip() == "A05"
+              and "| A04 | daily 08:00 | study | check the course page |" in tab, out + err + out2 + err2 + tab)
         rc, out, err = run([A, "--add", "sometimes", "study", "x"], env=env)
         check("alarm: --add refuses a schedule it cannot read", rc != 0 and "cannot read" in out, out + err)
         (home / "alarms.md").write_text(tab + "| A04 | daily 07:00 | study | clash |\n", encoding="utf-8")
         rc, out, err = run([A, "--list"], env=env)
         check("alarm: --list warns about one id on two rows", "same id on more than one row: A04" in out, out + err)
+        rc, out, err = run([A, "--list", "study"], env=env)
+        check("alarm: --list TO shows only that target's rows, text in full",
+              "check the course page" in out and "clash" in out and "second row" not in out
+              and "review the ledger" not in out, out + err)
+        asrc = A.read_text(encoding="utf-8")
+        pb = asrc[asrc.index("def prune(now):"):asrc.index("def loop(")]
+        check("alarm: the daily 'slim' row also prunes fired one-time rows, under the lock --add takes",
+              'return slim.daily(now) + "; " + prune(now)' in asrc and "with ledger.locked():" in pb, "")
 
         # ---- Full plan: maintenance, monthly rows, computer off, live routing (session.py), wake limits ----
         hw = tmp / "home-wake"
