@@ -1819,6 +1819,31 @@ print('stops=' + ','.join(stops))
     check("refused: a status reply quoting an error code retains its independent evidence", evidence in w, w)
 
 
+def owner_words_backlog_test(tmp):
+    from unittest.mock import patch
+    home = tmp / "relay"
+    (home / "managers").mkdir(parents=True)
+    (home / "state").mkdir()
+    (home / "config.json").write_text('{"routing":"live"}', encoding="utf-8")
+    queue = ["message %02d" % n for n in range(32)]
+    state = home / "state" / "owner-words.json"
+    state.write_text(json.dumps({"pending": queue}), encoding="utf-8")
+    with patch.object(sys, "path", [str(KIT / "entry")] + sys.path):
+        import alarm
+        with patch.object(alarm.send, "home", return_value=home), \
+             patch.object(alarm.session, "dry", return_value=False), \
+             patch.object(alarm.session, "find", side_effect=[False, True, True, True, True]), \
+             patch.object(alarm.session, "push", side_effect=[False, True, True]) as push:
+            pending, sent = [], []
+            for minute in range(5):
+                sent.append(alarm.owner_words(datetime.datetime(2030, 1, 1, 9, minute)).split("\n- ")[1:])
+                pending.append(json.loads(state.read_text(encoding="utf-8"))["pending"])
+    attempts = [call.args[1].split("\n- ")[1:] for call in push.call_args_list]
+    check("owner words: an offline backlog survives a failed delivery and drains in order",
+          pending == [queue, queue, queue[30:], [], []] and sent == [[], [], queue[:30], queue[30:], []]
+          and attempts == [queue[:30], queue[:30], queue[30:]])
+
+
 def main():
     keep = "--keep" in sys.argv
     tmp = Path(tempfile.mkdtemp(prefix="sbk-selftest-"))
@@ -1829,6 +1854,7 @@ def main():
     H = KIT / "hooks"
     try:
         window_close_tests()
+        owner_words_backlog_test(tmp)
         # ---- Stop hook ----
         guard_regressions(tmp)
         t = tmp / "t.jsonl"

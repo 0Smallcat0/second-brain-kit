@@ -561,15 +561,16 @@ def owner_words(now):
     pending += [line for _, line in sorted(found)]
     sent = ""
     if pending and (session.find("entry") or session.dry()):
+        batch = pending[:30]
         text = ("The user wrote directly in a topic conversation, not through you (found by the alarm tick). Bring "
                 "your picture of that topic up to date (its task.md, the tracker) and act on what concerns you or "
                 "another topic; the topic itself acts on his words, so do not pass them to it again.\n- "
-                + "\n- ".join(pending[-30:]))
+                + "\n- ".join(batch))
         if session.push("entry", text):
-            sent, pending = text, []
+            sent, pending = text, pending[len(batch):]
     cut = (now - datetime.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S")
     st = {"since": stamp, "pos": new_pos, "told": {k: v for k, v in told.items() if v >= cut},
-          "pending": pending[-30:]}
+          "pending": pending}
     try:
         owner_words_file().parent.mkdir(parents=True, exist_ok=True)
         owner_words_file().write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
