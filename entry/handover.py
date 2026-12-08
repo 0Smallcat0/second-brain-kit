@@ -142,7 +142,9 @@ def tail_tokens(path, chunk=1 << 20):
 
 
 FINISHED = re.compile(r"<task-id>([\w-]+)</task-id>.*?<status>(completed|failed|killed|stopped|cancell?ed)</status>", re.S)
-OUTFILE = re.compile(r"(?:output_file: |Output is being written to: )(\S+?\.output)")
+# In JSON text a Windows separator is doubled. A single escape (e.g. a newline)
+# or the closing quote ends the field, while spaces belong to the path.
+OUTFILE = re.compile(r'(?:output_file: |Output is being written to: )(?:\\")?((?:[^"\\]|\\\\)+?\.output)(?!/|\\\\)')
 
 
 def running_work(path):
@@ -172,8 +174,8 @@ def running_work(path):
                 tid = r.get("taskId")
             if not tid:
                 continue
-            m = OUTFILE.search(json.dumps((rec.get("message") or {}).get("content"), ensure_ascii=False).replace("\\\\", "\\"))
-            started[str(tid)] = (m.group(1) if m else "", rec.get("timestamp") or "")
+            m = OUTFILE.search(json.dumps((rec.get("message") or {}).get("content"), ensure_ascii=False))
+            started[str(tid)] = (m.group(1).replace("\\\\", "\\") if m else "", rec.get("timestamp") or "")
     return [(t, o, ts) for t, (o, ts) in started.items() if t not in done]
 
 

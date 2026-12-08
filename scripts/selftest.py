@@ -59,6 +59,21 @@ def say(text):
     return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
 
 
+def handover_output_paths(tmp):
+    path = r"C:\work files\new tasks\job.output"
+    cases = [("agent", "output_file: " + path, path),
+             ("shell", "Output is being written to: " + path + ". More details follow.", path),
+             ("missing", "output_file: unavailable\nSee unrelated.output", "(no file named)")]
+    source, out = tmp / "jobs.jsonl", tmp / "jobs.md"
+    jl(source, [{"type": "user", "toolUseResult": {"backgroundTaskId": tid},
+                 "message": {"content": [{"type": "tool_result", "content": text}]}} for tid, text, _ in cases])
+    rc, stdout, err = run([KIT / "entry" / "handover.py", "words", source, out])
+    rows = [line for line in out.read_text(encoding="utf-8").splitlines() if ", output: " in line]
+    check("handover: job output paths keep spaces and stop at the end of the field",
+          rc == 0 and rows == ["- %s started , output: %s" % (tid, expected) for tid, _, expected in cases],
+          stdout + err + str(rows))
+
+
 def window_close_tests():
     import ctypes
     from unittest.mock import Mock, call, patch
@@ -1883,6 +1898,7 @@ def main():
     env = {"SBK_HOME": str(home), "SBK_VAULT": "", "ANTHROPIC_API_KEY": ""}
     H = KIT / "hooks"
     try:
+        handover_output_paths(tmp)
         window_close_tests()
         owner_words_backlog_test(tmp)
         owner_words_checkpoint_test(tmp)
