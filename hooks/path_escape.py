@@ -28,6 +28,7 @@ Modes (config.json modes.path_escape): off; log (default: write what it would re
     python path_escape.py --replay <transcript.jsonl>...   list each call of past conversations either check would refuse
                                                            (clock_time judged at the time the call was recorded)
 """
+from collections import Counter
 import datetime as dt
 import json
 import re
@@ -178,13 +179,10 @@ def clock_hits(text, now, before=""):
     undated or dated NOW's day, outside a search pattern."""
     if not re.search(r"\d:[0-5xX][xX]", text):
         return []
-    old = {m.group(0)[-5:].lower() for m in APPROX.finditer(before)} if before else set()
+    old = Counter(hit.lower() for hit in clock_hits(before, now)) if before else Counter()
     spans, out = None, []
     for m in APPROX.finditer(text):
         y, mo, d, h, tens = m.groups()
-        key = m.group(0)[-5:].lower()
-        if key in old:
-            continue
         if mo:
             try:
                 if dt.date(int(y or now.year), int(mo), int(d)) != now.date():
@@ -201,7 +199,11 @@ def clock_hits(text, now, before=""):
             spans = _search_spans(text)
         if any(a <= m.start() < b for a, b in spans):
             continue
-        out.append(m.group(0)[-5:])
+        value = m.group(0)[-5:]
+        if old[value.lower()]:
+            old[value.lower()] -= 1
+        else:
+            out.append(value)
     return out
 
 

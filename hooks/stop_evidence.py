@@ -32,7 +32,13 @@ BASH_WRITES = re.compile(
 
 def build_turns(path):
     turns = []
+    outcomes = {}
     for rec in iter_records(path):
+        content = (rec.get("message") or {}).get("content")
+        if rec.get("type") == "user" and isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("tool_use_id"):
+                    outcomes[block.get("tool_use_id")] = not block.get("is_error", False)
         if human_text(rec) is not None:
             turns.append({"tools": [], "texts": []})
             continue
@@ -42,7 +48,11 @@ def build_turns(path):
             if b.get("type") == "text" and b.get("text", "").strip():
                 turns[-1]["texts"].append(b["text"])
             elif b.get("type") == "tool_use":
-                turns[-1]["tools"].append((b.get("name", ""), b.get("input") or {}))
+                turns[-1]["tools"].append((b.get("name", ""), b.get("input") or {}, b.get("id")))
+    for turn in turns:
+        # A nonzero shell exit can itself be the evidence from a test or reproduction.
+        turn["tools"] = [(name, inp) for name, inp, tid in turn["tools"]
+                         if name in SHELL_TOOLS or outcomes.get(tid) or (tid not in outcomes and is_write(name, inp))]
     return turns
 
 

@@ -80,6 +80,90 @@ def window_close_tests():
               processes.Process.return_value.terminate.called == expected)
 
 
+def guard_regressions(tmp):
+    hooks = KIT / "hooks"
+    vault = tmp / "guard-notes"
+    vault.mkdir()
+    fakebin = tmp / "guard-bin"
+    fakebin.mkdir()
+    (fakebin / "defuddle.cmd").write_text("@exit /b 0\n", encoding="ascii")
+    executable = fakebin / "defuddle"
+    executable.write_text("#!/bin/sh\n", encoding="ascii")
+    executable.chmod(0o755)
+    env = dict(SBK_HOME=str(tmp / "guard-home"), SBK_VAULT=str(vault), CLAUDE_CONFIG_DIR=str(tmp / "cc"),
+               SBK_MODE_STOP_EVIDENCE="block", SBK_MODE_READ_WHOLE="deny", PATH=str(fakebin))
+    for command, name, deny in [
+        ("sed -n 'p' note.md", "Bash", False),
+        ("sed -n 'p' note.md | head -1", "Bash", True),
+        ("sed -n '1,3p' note.md", "Bash", True),
+        ("cut -c1- note.md", "Bash", False),
+        ("cut -c1- note.md | head -1", "Bash", True),
+        ("Get-Content note.md | Select-Object -Skip 0", "PowerShell", False),
+        ("Get-Content note.md | Select-Object -Skip 0 | Select-Object -First 2", "PowerShell", True),
+        ("Get-Content -LiteralPath 'Unit head minutes.md'", "PowerShell", False),
+        ("Get-Content -LiteralPath 'Unit head minutes.md' -TotalCount 1", "PowerShell", True),
+        ("Get-Content -LiteralPath 'Unit head minutes.md' | Select-Object -First 1", "PowerShell", True),
+        ("Write-Output '(Get-Content note.md)[0]'", "PowerShell", False),
+        ("grep -F '^' note.md | head -1", "Bash", False),
+        ("grep '^' -l note.md | head -1", "Bash", False),
+        ("grep -F '' note.md | head -1", "Bash", True),
+        ("grep '^' note.md -- -l | head -1", "Bash", True),
+        ("grep -F '^' -- note.md | head -1", "Bash", False),
+        ("grep '^' note.md -F | head -1", "Bash", False),
+        ("grep -F '^' note.md -G | head -1", "Bash", True),
+        ("Select-String -SimpleMatch '^' note.md | Select-Object -First 1", "PowerShell", False),
+        ('p=example_sentinel; head -1 note.md | sed "s/item/$p/"', "Bash", True),
+    ]:
+        event = dict(cwd=str(vault), tool_name=name, tool_input={"command": command})
+        rc, out, err = run([hooks / "read_whole.py"], event, env)
+        check("read_whole: %s" % command, rc == 0 and not err and ('"permissionDecision": "deny"' in out) == deny, out + err)
+    for cwd in (tmp, vault):
+        event = dict(cwd=str(cwd), tool_name="WebFetch",
+                     tool_input={"url": "https://example.invalid/page?x=query_sentinel", "prompt": "Return verbatim text."})
+        rc, out, err = run([hooks / "read_whole.py"], event, env)
+        check("read_whole: only the notes folder redirects a verbatim request (%s)" % cwd.name,
+              rc == 0 and not err and ('"permissionDecision": "deny"' in out) == (cwd == vault), out + err)
+    log = (Path(env["SBK_HOME"]) / "logs" / "read_whole.log").read_text(encoding="utf-8")
+    check("read_whole: shell log excludes expanded values", "example_sentinel" not in log)
+    check("read_whole: web log excludes queries", "query_sentinel" not in log)
+
+    transcript = tmp / "evidence-results.jsonl"
+    for edit_failed, read_failed, expected in [(False, True, True), (False, False, False), (True, None, False)]:
+        edit_result = result()
+        edit_result["message"]["content"][0]["is_error"] = edit_failed
+        records = [user("Update the fixture."), tool("Write", {"file_path": "x"}), edit_result]
+        if read_failed is not None:
+            read, read_result = tool("Read", {"file_path": "x"}), result()
+            read["message"]["content"][0]["id"] = "r2"
+            read_result["message"]["content"][0].update(tool_use_id="r2", is_error=read_failed)
+            records += [read, read_result]
+        jl(transcript, records + [say("Done.")])
+        rc, out, err = run([hooks / "stop_evidence.py"], {"transcript_path": str(transcript)}, env)
+        check("stop_evidence: edit error %s, read error %s" % (edit_failed, read_failed),
+              rc == 0 and not err and ('"decision": "block"' in out) == expected, out + err)
+    test_call, test_failure = tool("PowerShell", {"command": "python check_missing_input.py"}), result()
+    test_call["message"]["content"][0]["id"] = "test"
+    test_failure["message"]["content"][0].update(tool_use_id="test", is_error=True, content="expected failure")
+    jl(transcript, [user("Confirm that missing input fails."), tool("Write", {"file_path": "x"}), result(),
+                    test_call, test_failure, say("Done. The missing input returned the expected error.")])
+    rc, out, err = run([hooks / "stop_evidence.py"], {"transcript_path": str(transcript)}, env)
+    check("stop_evidence: a nonzero test exit can be verification", rc == 0 and not err and not out.strip(), out + err)
+
+    sys.path.insert(0, str(hooks))
+    try:
+        from path_escape import clock_hits
+        now = datetime.datetime(2030, 1, 7, 10, 14)
+        for before, after, expected in [
+            ("logged 10:2x", "logged 10:2x\nalso 10:2x", ["10:2x"]),
+            ("01-06 10:2x", "01-06 10:2x\n01-07 10:2x", ["10:2x"]),
+            ("logged 10:2x", "logged 10:2x\n01-06 10:2x", []),
+        ]:
+            got = clock_hits(after, now, before)
+            check("clock_time: compare eligible occurrences in %r" % after, got == expected, got)
+    finally:
+        sys.path.pop(0)
+
+
 def level_tests(tmp, cfg):
     import re
     from datetime import datetime, timedelta, timezone
@@ -1871,6 +1955,7 @@ def main():
     try:
         window_close_tests()
         # ---- Stop hook ----
+        guard_regressions(tmp)
         t = tmp / "t.jsonl"
         jl(t, [user("fix a.txt"), tool("Write", {"file_path": "a.txt", "content": "x"}), result(),
                say("Done, I fixed it.")])

@@ -14,7 +14,7 @@ inside when the vault is named in the command or is the current folder (a cd out
 that cannot be known, ends that). Quotes are respected when the command is cut at && || ; | (an awk program
 'NR>=3 && NR<=9' is one piece), and a heredoc's body is a program's text, not a command.
 
-PreToolUse (WebFetch): a prompt that asks for a page's exact words (verbatim, 原文, 逐字 ...) is refused
+PreToolUse (WebFetch): in the notes folder, a prompt that asks for a page's exact words (verbatim, 原文, 逐字 ...) is refused
 when the defuddle CLI is installed: WebFetch answers through a small model's summary, defuddle returns
 the page itself. A PDF is let through, and so is a subagent without a shell (web-fetch, an agent whose
 definition's tools leave out Bash and PowerShell): WebFetch is its only way to the page.
@@ -36,6 +36,7 @@ The entry's Read of the user's to-do list (owner-todo.md in SBK_HOME) also gets 
 """
 import os
 import re
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -124,13 +125,44 @@ def reads_note_in_fragments(seg, backslash=True):
     if not FRAGMENT.search(seg):
         return False
     stages = stages_of(seg, backslash)
-    if any(SEARCH.match(st) and not MATCH_ALL.match(st) for st in stages):
+    # These stages pass the entire input through. Check the rest of the pipeline for a real cut.
+    if not any(FRAGMENT.search(st) and not FULL_STAGE.fullmatch(st.strip()) for st in stages):
+        return False
+    if any(SEARCH.match(st) and not matches_every_line(st) for st in stages):
         return False
     return any(NOTE.search(st) and is_reader(st) for st in stages)
 
 
+FULL_STAGE = re.compile(r"""(?:sed\s+-n\s+(?:p|'p'|"p")|cut\s+-[bc]\s*1-)\s+(?:'[^']+'|"[^"$\x60]+"|[\w./\\:-]+)"""
+                        r"|(?:get-content|gc)\s+(?:-literalpath\s+)?'(?:[^'\r\n]|'')+\.md'"
+                        r"|(?:select-object|select)\s+-skip\s+0", re.I)
+
+
+def matches_every_line(st):
+    match = MATCH_ALL.match(st)
+    if not match:
+        return False
+    try:
+        args = shlex.split(st)
+    except ValueError:
+        return True  # keep the existing verdict for ambiguous syntax
+    options = args[1:args.index("--")] if "--" in args else args[1:]
+    if any(re.search(r"[$*?{}\x60]", arg) for arg in options):
+        return True
+    flags = [arg for arg in options if arg.startswith("-")]
+    if not all(re.fullmatch(r"-[Finhl]+|--fixed-strings|--files-with-matches", flag) for flag in flags):
+        return True
+    if any("l" in flag[1:] for flag in flags if not flag.startswith("--")) or "--files-with-matches" in flags:
+        return False
+    fixed = any("F" in flag for flag in flags) or "--fixed-strings" in flags
+    return not (fixed and match.group().endswith(("^", "'^'", '"^"', ".", "'.'", '"."')))
+
+
 def is_reader(st):
-    return bool(READER.match(st) or SUBREAD.search(st) or MATCH_ALL.match(st))
+    # A literal example of a nested read in a printed string does not open a file.
+    if re.fullmatch(r"\s*Write-Output\s+'(?:[^']|'')*'\s*", st, re.I):
+        return False
+    return bool(READER.match(st) or SUBREAD.search(st) or matches_every_line(st))
 
 
 def expand(t, env):
@@ -241,7 +273,7 @@ def pre_shell(data, m):
         named = said or (base is not None and under(base, vault))
         seg = expand(seg, env)   # a note path kept in a variable: n="x.md"; head -5 "$n"
         if reads_note_in_fragments(seg, bs) and note_read(seg, base, vault, named, entry, bs, env):
-            log("read_whole", "%s: %s" % (m, seg.strip()[:120]))
+            log("read_whole", "%s: fragment read" % m)
             if m in ("deny", "block"):
                 pretool("deny", "Do not read a note in fragments. Use the Read tool on the whole "
                                 "file (for a long one, read consecutive chunks until the last "
@@ -292,11 +324,15 @@ def pre_webfetch(data, m):
     inp = data.get("tool_input") or {}
     if not VERBATIM.search(str(inp.get("prompt") or "")):
         return
+    cwd = data.get("cwd") or os.getcwd()
+    vault = find_vault(cwd)
+    if not vault or not under(cwd, real(vault)):
+        return
     if re.search(r"\.pdf(?:$|[?#])", str(inp.get("url") or ""), re.I) or not shutil.which("defuddle"):
         return
     if not has_shell(data):
         return
-    log("read_whole", "%s: webfetch verbatim %s" % (m, str(inp.get("url") or "")[:120]))
+    log("read_whole", "%s: webfetch verbatim" % m)
     if m in ("deny", "block"):
         pretool("deny", "WebFetch returns a small model's summary of the page, not its words. For the exact "
                         "text run `defuddle parse <url> --md -o <file>` in Bash and Read the file; use a browser "
