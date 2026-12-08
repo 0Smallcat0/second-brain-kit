@@ -842,6 +842,18 @@ def asleep_mode_tests(tmp):
               and (log.exists() and log.stat().st_size > size) == (mode != "off")
               and (mode == "deny" or "Do not run it" not in out),
               (decision, context[:100], err))
+    editor = "reg" + "edit.exe"
+    lookup = "Get-Command " + editor
+    cases = [("PowerShell", lookup, "allow"), ("PowerShell", "\tgEt-CoMmAnD\t" + editor[:-4], "allow"),
+             ("PowerShell", editor, "deny"), ("PowerShell", lookup + "; " + editor, "deny"),
+             ("Bash", lookup, "deny")]
+    observed = []
+    for shell, cmd, expected in cases:
+        rc, out, err = run([hooks / "path_escape.py"], {"tool_name": shell, "tool_input": {"command": cmd}}, env)
+        decision = json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out.strip() else "allow"
+        observed.append((rc, decision))
+    check("asleep: only a standalone PowerShell lookup of the registry editor is allowed",
+          observed == [(0, expected) for _, _, expected in cases], observed)
     env.update(SBK_MODE_ASLEEP_UAC="ask", SBK_MODE_PATH_ESCAPE="deny")
     cmd = "sudo id; " + r'''python -c "print('D:\notes\sample')"'''
     _, out, _ = run([hooks / "path_escape.py"], {"tool_name": "Bash", "tool_input": {"command": cmd}}, env)

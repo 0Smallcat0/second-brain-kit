@@ -317,6 +317,8 @@ def check(name, inp, cwd=None):
     cmd = command_text(name, inp)
     if not cmd:
         return None
+    if name == "PowerShell" and re.fullmatch(r"[ \t]*Get-Command[ \t]+regedit(?:\.exe)?[ \t]*", cmd, re.I | re.ASCII):
+        return None
     cmd = _unprose(cmd)
     got = match(cmd)
     if got:
