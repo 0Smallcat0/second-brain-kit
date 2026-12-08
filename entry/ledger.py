@@ -30,6 +30,7 @@ undoes a wrong close (a topic may only reopen an item into itself).
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -245,10 +246,32 @@ def compose(args):
     return text, to, args
 
 
+def goal_refusal(text):
+    """Optional <SBK_HOME>/local/goal_check.py: it gets a tracker or dispatch text on stdin and prints why that text
+    must not go out; `ledger.py add/edit` and send.py's dispatch then stop with those words. No file, no output, a
+    failure or more than 30 s: the text passes."""
+    p = path().parent / "local" / "goal_check.py"
+    if not p.is_file():
+        return ""
+    try:
+        r = subprocess.run([sys.executable, "-X", "utf8", str(p)], input=text, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=30)
+    except Exception:
+        return ""
+    return (r.stdout or "").strip() if r.returncode == 0 else ""
+
+
+def refuse(text):
+    why = goal_refusal(text)
+    if why:
+        sys.exit(why)
+
+
 def cmd_add(args):
     text, to, _ = compose(args)
     if not text:
         sys.exit("add: text is empty")
+    refuse(text)
     text = with_reply_note(text)
     with locked():
         head, items = load()
@@ -266,6 +289,7 @@ def cmd_edit(args):
     text, _, _ = compose(rest)
     if not text:
         sys.exit("edit: text is empty")
+    refuse(text)
     with locked():
         head, items = load()
         it = find(items, lid)
