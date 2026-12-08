@@ -2124,9 +2124,35 @@ def main():
               "check the course page" in out and "clash" in out and "second row" not in out
               and "review the ledger" not in out, out + err)
         asrc = A.read_text(encoding="utf-8")
-        pb = asrc[asrc.index("def prune(now):"):asrc.index("def loop(")]
+        pb = asrc[asrc.index("def prune(now):"):asrc.index("def delete(")]
         check("alarm: the daily 'slim' row also prunes fired one-time rows, under the lock --add takes",
               'return slim.daily(now) + "; " + prune(now)' in asrc and "with ledger.locked():" in pb, "")
+        before = (home / "alarms.md").read_text(encoding="utf-8").splitlines()
+        racers = [subprocess.Popen([sys.executable, str(A)] + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                  for args in (["--add", "daily 06:00", "study", "racer one"], ["--del", "A02"],
+                               ["--add", "daily 06:05", "study", "racer two"])]
+        for proc in racers:
+            proc.communicate(timeout=60)
+        after = (home / "alarms.md").read_text(encoding="utf-8").splitlines()
+        check("alarm: --del with two --add at the same moment removes that row only and loses neither new one",
+              [p.returncode for p in racers] == [0, 0, 0] and len(after) == len(before) + 1
+              and [l for l in before if not l.startswith("| A02 |")] == [l for l in after if "racer" not in l]
+              and sum("racer" in l for l in after) == 2, "\n".join(after))
+        lock = home / "ledger.md.lock"
+        lock.write_text("", encoding="utf-8")
+        waiter = subprocess.Popen([sys.executable, str(A), "--del", "A01"], env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE)
+        time.sleep(0.8)
+        held = (home / "alarms.md").read_text(encoding="utf-8")
+        lock.unlink()
+        waiter.communicate(timeout=60)
+        check("alarm: --del waits for the lock before it writes",
+              "| A01 |" in held and "| A01 |" not in (home / "alarms.md").read_text(encoding="utf-8"), held)
+        same = (home / "alarms.md").read_text(encoding="utf-8")
+        rc, out, err = run([A, "--del", "A99", "id"], env=env)
+        check("alarm: --del of an id with no row (or the header word) says so and changes nothing",
+              rc != 0 and "no such alarm: A99" in out and "no such alarm: id" in out
+              and (home / "alarms.md").read_text(encoding="utf-8") == same, out + err)
 
         # ---- Full plan: maintenance, monthly rows, computer off, live routing (session.py), wake limits ----
         hw = tmp / "home-wake"

@@ -10,6 +10,8 @@
                                             runs it too)
     alarm.py --add "WHEN" TO "TEXT"            add a row with the next free A-id (taken under a lock, so two
                                             sessions adding at once never get the same id); prints the id
+    alarm.py --del A07 [A08 ...]               delete those rows and no other, under the same lock; prints each
+                                            removed line (to change a row: --del it, then --add)
 
 Table rows:   | A01 | daily 21:00 | entry | text |
               | A02 | weekly mon 09:00 | study | text |
@@ -828,6 +830,31 @@ def prune(now):
     return "removed %d fired one-time rows" % dropped
 
 
+def delete(ids):
+    """Delete the rows with these ids and nothing else, under the lock add() takes. With no command for this,
+    a session copied the table, edited the copy and wrote the whole file back, which dropped a row another
+    session had added meanwhile. Prints every removed line; False when an id has no row."""
+    gone = {}
+    with ledger.locked():
+        p = alarms_file()
+        keep = []
+        for line in p.read_text(encoding="utf-8").splitlines() if p.exists() else []:
+            s = line.strip()
+            first = s.strip("|").split("|")[0].strip() if s.startswith("|") else ""
+            if first in ids and re.match(r"^[A-Za-z]\d+$", first):
+                gone.setdefault(first, []).append(line)
+            else:
+                keep.append(line)
+        if gone:
+            p.write_text("\n".join(keep) + "\n", encoding="utf-8")
+    for rid in ids:
+        for line in gone.get(rid, []):
+            print("deleted " + line)
+        if rid not in gone:
+            print("no such alarm: " + rid)
+    return all(rid in gone for rid in ids)
+
+
 def loop(every):
     """Tick every `every` seconds until the process is ended. One loop per SBK_HOME."""
     mark = send.home() / "state" / "tick-loop.json"
@@ -883,6 +910,11 @@ def main():
         if len(a) < i + 4:
             sys.exit('usage: alarm.py --add "WHEN" TO "TEXT"')
         sys.exit(0 if add(a[i + 1], a[i + 2], a[i + 3], now) else 1)
+    elif "--del" in a:
+        ids = a[a.index("--del") + 1:]
+        if not ids:
+            sys.exit("usage: alarm.py --del A07 [A08 ...]")
+        sys.exit(0 if delete(ids) else 1)
     elif "--fire" in a:
         rid = a[a.index("--fire") + 1]
         row = next((r for r in read_rows() if r["id"] == rid), None)
