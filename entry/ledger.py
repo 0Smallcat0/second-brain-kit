@@ -22,20 +22,21 @@ for two seconds. A line the pattern does not recognise is kept (written after th
 The text of an item is the processed request (goal; done when; the user's words verbatim), so a
 line can be checked against what was really asked. In Full, a topic closes with done and the entry
 marks it verified after opening the evidence; only then does the user hear the result.
-Run from a topic's folder (<SBK_HOME>/managers/NAME), done and drop refuse an item dispatched to another
-topic: a topic handed one part of it (send.py OTHER "..." --ledger L0003) closed the whole item with the
-evidence of its part (11-29). The entry and the owning topic close it; only the entry verifies; reopen
-undoes a wrong close (a topic may only reopen an item into itself).
+A recognized topic may close an item dispatched to itself and may reopen an item into itself.
+Only the entry verifies a topic's work. These role checks use the background job's start folder or
+CLAUDE_PROJECT_DIR when available, then the current directory. Outside an identifiable entry or
+topic folder, standalone commands have no role restriction.
 """
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
-LINE = re.compile(r"^- (L\d{4}) \| ([^|]+?) \| ([^|]+?) \| (.*?) \| ev: (.*)$")
+LINE = re.compile(r"^- (L\d{4,}) \| ([^|]+?) \| ([^|]+?) \| (.*?) \| ev: (.*)$")
 CLOSED = ("done", "dropped", "verified")
 LAZY = {"done", "ok", "okay", "fine", "yes", "完成", "做完", "好了", "沒問題", "n/a", "none", "-"}
 # An item about a message from a person (a mail, a LINE/Fiverr message) was closed when the asked
@@ -60,15 +61,17 @@ HEADER = ("# Ledger\n\nOne line per request. Statuses: open, dispatched:<session
           "Close with `ledger.py done Lxxxx --evidence \"...\"`.\n\n")
 
 
-def path():
-    env = os.environ.get("SBK_LEDGER")
-    if env:
-        return Path(env)
+def home():
     base = os.environ.get("SBK_HOME")
     if base:
-        return Path(base) / "ledger.md"
+        return Path(base)
     new, old = Path.home() / ".sbk", Path.home() / ".claude" / "sbk"  # old: before 0.2.5
-    return (old if (not new.exists() and old.exists()) else new) / "ledger.md"
+    return old if (not new.exists() and old.exists()) else new
+
+
+def path():
+    env = os.environ.get("SBK_LEDGER")
+    return Path(env) if env else home() / "ledger.md"
 
 
 _tail = []  # lines after the first item that are not items: load() sets them, save() writes them back
@@ -90,19 +93,20 @@ def load():
     return "\n".join(head).rstrip() + "\n\n" if head else HEADER, items
 
 
+class TrackerBusy(SystemExit):
+    """A CLI write must be retried because another writer still holds the tracker."""
+
+
 def locked(wait=2.0, stale=30.0):
     """Hold the tracker's lock file from load to save. Exclusive create, retry for `wait` seconds; a lock
-    older than `stale` seconds is a crashed writer's and is removed. After `wait` it goes ahead without the
-    lock rather than hang a session (a lost update is rarer than a hung one)."""
+    older than `stale` seconds is reclaimed. A writer that times out asks the caller to retry."""
     lock = path().with_suffix(".md.lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
-    have = False
-    end = time.time() + wait
+    end = time.monotonic() + wait
     while True:
         try:
             os.close(os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-            have = True
-            break
+            return _Held(lock)
         except (FileExistsError, PermissionError):
             try:
                 if time.time() - lock.stat().st_mtime > stale:
@@ -110,12 +114,9 @@ def locked(wait=2.0, stale=30.0):
                     continue
             except OSError:
                 pass
-        except OSError:
-            break
-        if time.time() > end:
-            break
+        if time.monotonic() >= end:
+            raise TrackerBusy("tracker busy; no changes saved, retry")
         time.sleep(0.03)
-    return _Held(lock if have else None)
 
 
 class _Held:
@@ -128,11 +129,10 @@ class _Held:
         return self
 
     def __exit__(self, *exc):
-        if self.lock is not None:
-            try:
-                self.lock.unlink()
-            except OSError:
-                pass
+        try:
+            self.lock.unlink()
+        except OSError:
+            pass
         return False
 
 
@@ -220,7 +220,7 @@ class _Tee:
 
 
 def clean(text):
-    return text.replace("|", "/").replace("\n", " ").strip()
+    return " ".join(text.replace("|", "/").splitlines()).strip()
 
 
 def take(args, flag):
@@ -247,18 +247,26 @@ def compose(args):
 
 
 def goal_refusal(text):
-    """Optional <SBK_HOME>/local/goal_check.py: it gets a tracker or dispatch text on stdin and prints why that text
+    """Optional <SBK_HOME>/local/goal_check.py: it gets the submitted text before generated reply notes, saved
+    quotations from previous edits, and inbox formatting. It reads UTF-8 on stdin and prints why that submission
     must not go out; `ledger.py add/edit` and send.py's dispatch then stop with those words. No file, no output, a
     failure or more than 30 s: the text passes."""
-    p = path().parent / "local" / "goal_check.py"
-    if not p.is_file():
-        return ""
     try:
-        r = subprocess.run([sys.executable, "-X", "utf8", str(p)], input=text, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=30)
+        p = home() / "local" / "goal_check.py"
+        if not p.is_file():
+            return ""
+        # A helper started by the check can inherit its standard handles. Wait only for the check itself.
+        with tempfile.TemporaryFile() as src, tempfile.TemporaryFile() as out:
+            src.write(text.encode("utf-8", errors="replace"))
+            src.seek(0)
+            r = subprocess.run([sys.executable, "-X", "utf8", str(p)], stdin=src, stdout=out,
+                               stderr=subprocess.DEVNULL, env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=30)
+            if r.returncode:
+                return ""
+            out.seek(0)
+            return out.read().decode("utf-8", errors="replace").strip()
     except Exception:
         return ""
-    return (r.stdout or "").strip() if r.returncode == 0 else ""
 
 
 def refuse(text):
@@ -295,11 +303,14 @@ def cmd_edit(args):
         it = find(items, lid)
         if it[1] in CLOSED:
             sys.exit("already closed: add a new item instead")
-        m = re.search(r'; said: "(.*)"$', it[3])
+        previous = it[3]
+        if previous.endswith("; " + REPLY_NOTE):
+            previous = previous[:-len(REPLY_NOTE) - 2]
+        m = re.search(r'; said: "(.*)"$', previous)
         if m:  # the user's earlier words stay; a correction's words are added after them
             n = re.search(r'; said: "(.*)"$', text)
             text = (text[:n.start()] if n else text) + '; said: "' + m.group(1) + ('" / "' + n.group(1) if n else "") + '"'
-        it[3] = text
+        it[3] = with_reply_note(text)
         save(head, items)
     print(it[0], "edited")
 
@@ -344,23 +355,8 @@ def _session_topic(base):
                 return t
         except Exception:
             pass
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
-    if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", sid):
-        return None
-    slug = lambda p: re.sub(r"[^A-Za-z0-9]", "-", str(p))  # how Claude Code names projects/<start dir>
-    homes = [Path(os.environ["CLAUDE_CONFIG_DIR"])] if os.environ.get("CLAUDE_CONFIG_DIR") else []
-    homes.append(Path.home() / ".claude")
-    names = [("entry", slug(base / "entry"))]
-    if (base / "managers").is_dir():
-        names += [(d.name, slug(d)) for d in (base / "managers").iterdir() if d.is_dir()]
-    names.sort(key=lambda x: len(x[1]), reverse=True)  # managers/math-2 before a managers/math
-    for h in homes:
-        for f in (h / "projects").glob("*/%s.jsonl" % sid):
-            s = f.parent.name
-            for name, t in names:
-                if s == t or s.startswith(t + "-"):
-                    return name
-    return None
+    start = os.environ.get("CLAUDE_PROJECT_DIR")
+    return _topic_of(start, base) if start and Path(start).is_absolute() else None
 
 
 def caller():
@@ -398,7 +394,7 @@ def cmd_close(status, args):
         who, owner = caller(), it[1][len("dispatched:"):] if it[1].startswith("dispatched:") else None
         if status == "verified" and who and who != "entry":
             sys.exit("verify is the entry's step after it opened the evidence itself; %s closes with done" % who)
-        if status in ("done", "dropped") and owner and who and who not in (owner, "entry"):
+        if status in ("done", "dropped") and owner and who and who != "entry" and os.path.normcase(who) != os.path.normcase(owner):
             sys.exit("%s belongs to %s (%s): you hold one part of it. Tick your inbox line, write your evidence in "
                      "your task.md and tell %s or the entry (send.py %s \"%s part done: <evidence>\"); only %s or "
                      "the entry closes it." % (it[0], owner, it[1], owner, owner, it[0], owner))
@@ -424,7 +420,7 @@ def cmd_reopen(args):
         if it[1] not in CLOSED:
             sys.exit("%s is not closed (%s)" % (it[0], it[1]))
         who = caller()
-        if who and who != "entry" and (len(ids) != 2 or ids[1] != who):
+        if who and who != "entry" and (len(ids) != 2 or os.path.normcase(ids[1]) != os.path.normcase(who)):
             sys.exit("only the entry reopens an item for another topic; %s may only take it back itself "
                      "(reopen %s %s --evidence ...) or ask the entry" % (who, it[0], who))
         was = "%s: %s" % (it[1], it[4]) if it[4] else it[1]

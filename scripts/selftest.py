@@ -28,7 +28,8 @@ def check(name, ok, detail=""):
 def run(args, stdin=None, env=None, cwd=None):
     e = dict(os.environ)
     e.pop("CLAUDE_JOB_DIR", None)   # the tests must not depend on being run from a background session
-    e.pop("CLAUDE_CODE_SESSION_ID", None)  # nor on which session runs them (ledger.py reads the start folder from it)
+    e.pop("CLAUDE_CODE_SESSION_ID", None)
+    e.pop("CLAUDE_PROJECT_DIR", None)
     e.pop("SBK_HOME_CONFIG_DIR", None)  # nor on one started on another account (it names the real home: 14 false FAILs)
     e.update(env or {})
     r = subprocess.run([PY] + [str(a) for a in args], input=(json.dumps(stdin) if stdin is not None else ""),
@@ -595,20 +596,21 @@ def learn_loop_tests(tmp, cfg):
           and "preferences written: 2" in out and "corrections this week:" in out and "same kind again" in out, out + err)
     # 6. a hook's quote of older words is not written as new words; a long note moves its reviewed lines to the archive
     (cc / "hooks").mkdir(exist_ok=True)
-    (cc / "hooks" / "quote_hook.py").write_text('R = "本人 10-27「範例原話」：…"\n', encoding="utf-8")
-    rc, out, err = run([LE, "add", "correction", "自加限制", "範例原話", "--now", "2026-12-20"],
+    quoted = "（我自己發現的）合計少了一列。"
+    (cc / "hooks" / "quote_hook.py").write_text('R = "10-27「%s」"\n' % quoted, encoding="utf-8")
+    rc, out, err = run([LE, "add", "correction", "自加限制", quoted, "--now", "2026-12-20"],
                        env=dict(envl, CLAUDE_CONFIG_DIR=str(cc)))
     check("learn: words a hook prints as the user's of another day are written as that, not as new words",
-          rc == 0 and "「（hook 引的 10-27 原話，不是新話）範例原話」" in note.read_text(encoding="utf-8"), out + err)
-    rc, out, err = run([LE, "add", "correction", "自加限制", "範例原話", "--now", "2026-10-27"],
+          rc == 0 and ("「（hook 引的 10-27 原話，不是新話）%s」" % quoted) in note.read_text(encoding="utf-8"), out + err)
+    rc, out, err = run([LE, "add", "correction", "自加限制", quoted, "--now", "2026-10-27"],
                        env=dict(envl, CLAUDE_CONFIG_DIR=str(cc)))
     check("learn: the same words on the day the hook dates them are the user's words", rc == 0 and out.startswith(
-        "- 2026-10-27 | 糾正 | 自加限制 | 「範例原話」"), out + err)
-    for words, marked in (("（A02 worker 自己發現）時間寫錯", True), ("自己發現：照報告改了規則", True),
-                          ("（本人沒糾正，主管自己發現）刪了檔", True), ("你要自己發現問題", False)):
-        rc, out, err = run([LE, "add", "correction", "kind-self", words, "--now", "2026-12-20"], env=envl)
-        check("learn: the AI's own find is marked as not the user's words, the user's words are not: %s" % words,
-              rc == 0 and ("「（非本人原話）%s」" % words in out) == marked and (marked or "「%s」" % words in out), out + err)
+        "- 2026-10-27 | 糾正 | 自加限制 | 「%s」" % quoted), out + err)
+    for source, words in (("self-found", "（AI 自己發現）時間寫錯"), ("self-found", "I spotted the wrong subtotal."),
+                          ("self-found", "（本人沒糾正）少了一列"), ("correction", "（我自己發現的）你漏算一列。")):
+        rc, out, err = run([LE, "add", source, "kind-self", words, "--now", "2026-12-20"], env=envl)
+        expected = ("AI 自查 | kind-self | 「（非本人原話）" if source == "self-found" else "糾正 | kind-self | 「") + words + "」"
+        check("learn: record the supplied source and words", rc == 0 and out.rstrip().endswith(expected), out + err)
     with note.open("a", encoding="utf-8") as f:
         for i in range(420):
             f.write("- 2026-12-%02d | 糾正 | kind-%d | 「%s」\n" % (14 + i % 6, i % 9, "長" * 80))
@@ -621,13 +623,13 @@ def learn_loop_tests(tmp, cfg):
           len(t) <= 26000 and "status: archived" in a_t and 'summary: "[[03-01 和 AI 協作]]' in a_t and "[[03-01 和 AI 協作-較早的紀錄]]" in t
           and a_t.find("沒驗證就說做完") < a_t.find("kind-0 |") and "kind-new" in t, "%d %d" % (len(t), len(a_t)))
     mark = json.loads((h / "state" / "learn_review.json").read_text(encoding="utf-8"))
-    n_note = sum(1 for l in t.splitlines() if l.startswith("- 2026-") and ("| 糾正 |" in l or "| 做對 |" in l))
+    n_note = sum(1 for l in t.splitlines() if l.startswith("- 2026-") and ("| 糾正 |" in l or "| 做對 |" in l or "| AI 自查 |" in l))
     check("learn: the review mark moves back by the lines moved (the one unreviewed line is still after it)",
           mark.get("entries") == n_note - 1, "%s %d" % (mark, n_note))
     rc, out, err = run([LE, "stats", "--now", "2026-12-20"], env=envl)
     st = json.loads(out) if rc == 0 else {}
     check("learn: stats count the archive's lines too (nothing lost by the move)",
-          st.get("lines") == 6 + 2 + 4 + 420 + 1 and st.get("corrections") == 5 + 2 + 4 + 420 + 1, out + err)
+          st.get("lines") == 6 + 2 + 4 + 420 + 1 and st.get("corrections") == 5 + 2 + 1 + 420 + 1, out + err)
 
 
 def v8_tests(tmp, cfg):
@@ -1382,12 +1384,13 @@ EOF''']
     hg = tmp / "goalhome"
     (hg / "local").mkdir(parents=True)
     (hg / "managers" / "t").mkdir(parents=True)
-    eg = dict(env, SBK_HOME=str(hg))
+    goal_ledger = hg / "records" / "tasks.md"
+    eg = dict(env, SBK_HOME=str(hg), SBK_LEDGER=str(goal_ledger))
     (hg / "local" / "goal_check.py").write_text("import sys\nif 'forbidden-word' in sys.stdin.read():\n    print('refused: say it differently')\n",
                                                 encoding="utf-8")
     rc, out, err = run([E / "ledger.py", "add", "a forbidden-word goal"], env=eg)
     check("goal check: ledger.py add stops with the check's words and writes nothing",
-          rc != 0 and "refused: say it differently" in err and not (hg / "ledger.md").exists(), out + err)
+          rc != 0 and "refused: say it differently" in err and not goal_ledger.exists(), out + err)
     rc, out, err = run([E / "ledger.py", "add", "a plain goal"], env=eg)
     check("goal check: a text the check says nothing about is added", rc == 0 and "L0001" in out, out + err)
     rc, out, err = run([E / "ledger.py", "edit", "L0001", "now with a forbidden-word"], env=eg)
@@ -1398,6 +1401,45 @@ EOF''']
     (hg / "local" / "goal_check.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
     rc, out, err = run([E / "ledger.py", "add", "a forbidden-word goal"], env=eg)
     check("goal check: a check that fails lets the text pass", rc == 0, out + err)
+
+    checker = hg / "local" / "goal_check.py"
+    checker.write_text("import sys\nprint(ascii(sys.stdin.read()))\n", encoding="utf-8")
+    sample = "\u5f85\u8fa6"
+    rc, out, err = run([E / "ledger.py", "add", sample], env=dict(eg, PYTHONIOENCODING="cp1252"))
+    check("goal check: redirected ledger uses the home checker and transmits Unicode unchanged",
+          rc != 0 and ascii(sample) in err and goal_ledger.is_file(), out + err)
+    probe = ("import sys; sys.path.insert(0, %r); import ledger; from unittest.mock import patch\n"
+             "with patch.object(ledger.Path, 'is_file', side_effect=PermissionError):\n"
+             "    ledger.cmd_add(['ordinary request'])" % str(E))
+    rc, out, err = run(["-c", probe], env=eg)
+    check("goal check: unavailable checker metadata still permits an ordinary request", rc == 0, out + err)
+
+    # A checker may start another process that briefly keeps its standard handles open.
+    # Returning from the checker must not wait for that helper to finish.
+    marker = hg / "helper-finished"
+    helper = "import time; from pathlib import Path; time.sleep(2); Path(%r).touch()" % str(marker)
+    checker.write_text("import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', %r])\n" % helper,
+                       encoding="utf-8")
+    rc, out, err = run([E / "ledger.py", "add", "check with a helper"], env=eg)
+    returned_first = not marker.exists()
+    for _ in range(100):
+        if marker.exists():
+            break
+        time.sleep(.05)
+    check("goal check: returning from the checker does not wait for a helper's output handles",
+          rc == 0 and returned_first and marker.is_file(), out + err)
+    checker.unlink()
+    rc, first, err = run([E / "ledger.py", "add", "review mail", "--said", "first quotation"], env=eg)
+    rc2, out, err2 = run([E / "ledger.py", "edit", first.strip(), "review mail later", "--said", "second quotation"], env=eg)
+    edited = goal_ledger.read_text(encoding="utf-8")
+    check("ledger: editing a mail item preserves both quotations and the reply reminder",
+          rc == rc2 == 0 and 'first quotation" / "second quotation' in edited and "reply: if" in edited, err + err2)
+    for lid in [first.strip(), "L0001", "L0001"]:
+        rc, out, err = run([E / "send.py", "t", "same dispatch text", "--ledger", lid], env=eg)
+    inbox = (hg / "inbox" / "t.md").read_text(encoding="utf-8")
+    check("send: equal dispatch text preserves each distinct item and deduplicates its retry",
+          rc == 0 and inbox.count("same dispatch text") == 2 and "- [ ] L0001 |" in inbox
+          and "- [ ] %s |" % first.strip() in inbox, inbox)
 
     # ---- item 25: Ultra ----
     check("v8 item 25: SETUP question 5 and the plan table have Ultra (an Ultra subscriber got the Pro values)",
@@ -1472,6 +1514,8 @@ def slim_tests(tmp):
           and small.read_bytes() == b"## Closed\r\n- 2026-11-01: L9700 short\r\n", (c2, c3))
     ib = (hs / "inbox" / "t.md").read_text(encoding="utf-8")
     ia = (hs / "inbox" / "archive" / "t.md").read_text(encoding="utf-8") if (hs / "inbox" / "archive" / "t.md").exists() else ""
+    check("slim: two runs archive the original CRLF records exactly once and preserve the active section byte for byte",
+          rc == 0 and c2 == 0 and arch.count(old) == 1 and t.startswith(head) and "L9000" not in t, err)
     check("slim: ticked inbox lines older than a day move to inbox/archive; yesterday's ticked and every unticked line stay",
           i1 > 0 and i2 == 0 and "L9001" in ia and "L9001" not in ib and "L9002" in ib and "L9003" in ib, out + err + ib)
     hsrc = (KIT / "entry" / "handover.py").read_text(encoding="utf-8")
@@ -1894,7 +1938,9 @@ def main():
         check("reinject: full list saved", (home / "requests" / "s1.md").exists())
         rc, out, _ = run([H / "requests_reinject.py"], {"transcript_path": str(t2), "session_id": "s1", "source": "compact",
                                                         "hook_event_name": "SessionStart", "agent_id": "ab12"}, env)
-        check("reinject: a subagent's compaction gets none of the main conversation's messages", out.strip() == "", out)
+        last_log = (home / "logs" / "requests_reinject.log").read_text(encoding="utf-8").splitlines()[-1]
+        check("reinject: a subagent's compaction gets none of the main conversation's messages",
+              rc == 0 and not out.strip() and last_log.endswith("subagent ab12 compacted: nothing put back"), last_log)
 
         # ---- vault + read_whole + vault_guard ----
         (vault / "20-29 學習" / "21 課程").mkdir(parents=True)
@@ -2030,18 +2076,14 @@ def main():
         # 11-29: a topic, handed one part of L0582 with --ledger, closed the whole item with its part's evidence
         rc, out, _ = run([L, "add", "use every quota before its reset", "--to", "study"], env=env)
         lo = out.strip()
-        lab_dir, study_dir, entry_dir = home / "managers" / "lab", home / "managers" / "study", home / "managers" / "entry"
+        lab_dir, study_dir, entry_dir = home / "managers" / "lab", home / "managers" / "study", home / "entry"
         entry_dir.mkdir(parents=True, exist_ok=True)
         rc, out, err = run([L, "done", lo, "--evidence", "my part: notebook made, 39 sources"], env=env, cwd=str(lab_dir))
         led = (home / "ledger.md").read_text(encoding="utf-8")
         check("ledger: a topic cannot close an item another topic owns (tick your line, tell the owner)",
               rc != 0 and "belongs to study" in err and ("- %s | dispatched:study |" % lo) in led, out + err)
         # 12-04: a topic's session ran `cd <home> && ledger.py done` on another topic's item: the cwd named no topic
-        sid = "00000000-0000-4000-8000-00000000beef"
-        cfg = home.parent / "guardcc"
-        (cfg / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(lab_dir.resolve()))).mkdir(parents=True, exist_ok=True)
-        (cfg / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(lab_dir.resolve())) / (sid + ".jsonl")).write_text("", encoding="utf-8")
-        senv = dict(env, CLAUDE_CONFIG_DIR=str(cfg), CLAUDE_CODE_SESSION_ID=sid)
+        senv = dict(env, CLAUDE_PROJECT_DIR=str(lab_dir))
         rc, out, err = run([L, "done", lo, "--evidence", "my part: notebook made, 39 sources"], env=senv, cwd=str(home))
         check("ledger: a topic's session that cd'ed out of its folder still cannot close another topic's item",
               rc != 0 and "belongs to study" in err, out + err)
@@ -2054,6 +2096,16 @@ def main():
         rc, out, err = run([L, "done", lo, "--evidence", "my part: notebook made, 39 sources"], env=dict(env, CLAUDE_JOB_DIR=str(jd)), cwd=str(home))
         check("ledger: a background session's start folder (its job state) counts too",
               rc != 0 and "belongs to study" in err and ("- %s | dispatched:study |" % lo) in (home / "ledger.md").read_text(encoding="utf-8"), out + err)
+        nested, sibling = study_dir / "2", study_dir.with_name("study-2")
+        nested.mkdir()
+        sibling.mkdir()
+        owner = "STUDY" if os.name == "nt" else "study"
+        collision_env = dict(env, SBK_LEDGER=str(home / "collision.md"), CLAUDE_PROJECT_DIR=str(nested))
+        rc, collision_id, err = run([L, "add", "review the first table", "--to", owner], env=collision_env)
+        rc, out, err = run([L, "done", collision_id.strip(), "--evidence", "reviewed both columns"],
+                           env=collision_env, cwd=str(sibling))
+        check("ledger: a nested start folder still owns its item from a similarly named sibling",
+              rc == 0 and "done" in out, out + err)
         rc, out, err = run([L, "done", lo, "--evidence", "all parts measured, table opened"], env=env, cwd=str(study_dir))
         check("ledger: the owning topic closes it", rc == 0 and ("- %s | done |" % lo) in (home / "ledger.md").read_text(encoding="utf-8"), out + err)
         rc, out, err = run([L, "reopen", lo, "study", "--evidence", "closed by mistake: two parts still open"], env=env, cwd=str(entry_dir))
@@ -2116,19 +2168,80 @@ def main():
               and "| A04 | daily 08:00 | study | check the course page |" in tab, out + err + out2 + err2 + tab)
         rc, out, err = run([A, "--add", "sometimes", "study", "x"], env=env)
         check("alarm: --add refuses a schedule it cannot read", rc != 0 and "cannot read" in out, out + err)
-        (home / "alarms.md").write_text(tab + "| A04 | daily 07:00 | study | clash |\n", encoding="utf-8")
+        long_text = "weekly review " * 5 + "full ending"
+        (home / "alarms.md").write_text(tab + "| A04 | daily 07:00 | ENTRY | %s |\n" % long_text, encoding="utf-8")
         rc, out, err = run([A, "--list"], env=env)
         check("alarm: --list warns about one id on two rows", "same id on more than one row: A04" in out, out + err)
-        rc, out, err = run([A, "--list", "study"], env=env)
-        check("alarm: --list TO shows only that target's rows, text in full",
-              "check the course page" in out and "clash" in out and "second row" not in out
-              and "review the ledger" not in out, out + err)
-        asrc = A.read_text(encoding="utf-8")
-        pb = asrc[asrc.index("def prune(now):"):asrc.index("def delete(")]
-        check("alarm: the daily 'slim' row also prunes fired one-time rows, under the lock --add takes",
-              'return slim.daily(now) + "; " + prune(now)' in asrc and "with ledger.locked():" in pb, "")
+        rc, out, err = run([A, "--list", "entry"], env=env)
+        check("alarm: target listing includes the entire text and flags a duplicate in another topic",
+              rc == 0 and long_text in out and "same id on more than one row: A04" in out
+              and "check the course page" not in out, out + err)
+
+        delivery = tmp / "alarm-delivery"
+        (delivery / "managers" / "busy").mkdir(parents=True)
+        # A directory at the inbox path makes the first delivery fail on every supported platform.
+        blocked = delivery / "inbox" / "busy.md"
+        blocked.mkdir(parents=True)
+        table = delivery / "alarms.md"
+        once = "once 2030-01-01 09:00"
+        table.write_text("| H02 | daily 05:20 | slim | archive |\n"
+                         "| A01 | %s | busy | retry after error |\n"
+                         "| A02 | %s | late | retry after creation |\n"
+                         "| A03 | %s | entry | independent |\n"
+                         "| A04 | %s | entry | fired earlier |\n" % (once, once, once, once), encoding="utf-8")
+        state = delivery / "state" / "alarms.json"
+        state.parent.mkdir()
+        state.write_text('{"A04": "2030-01-01T09:00"}', encoding="utf-8")
+        delivery_env = dict(env, SBK_HOME=str(delivery))
+        rc, out, err = run([A, "--tick", "--now", "2030-01-01T09:00"], env=delivery_env)
+        check("alarm: an inbox write error leaves the other due reminders running",
+              rc == 0 and "A01: delivery failed" in out and "A03: ledger" in out, out + err)
+        original = table.read_bytes()
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import alarm, slim; "
+                            "slim.daily = lambda now: 'archive complete'; "
+                            "sys.argv = ['alarm.py', '--fire', 'H02']; alarm.main()" % str(A.parent)], env=delivery_env)
+        check("alarm: scheduled archive leaves the reminder table intact, including failed deliveries",
+              rc == 0 and "archive complete" in out and table.read_bytes() == original, out + err)
+        blocked.rmdir()
+        (delivery / "managers" / "late").mkdir()
+        rc, out, err = run([A, "--tick", "--now", "2030-01-01T09:05"], env=delivery_env)
+        check("alarm: a failed delivery is retried once its destination is available",
+              rc == 0 and "A01: inbox of busy" in out and "A02: inbox of late" in out
+              and "A03:" not in out, out + err)
+
+        previous = state.read_bytes()
+        interrupted = (
+            "import sys\nfrom pathlib import Path\nfrom unittest.mock import patch\n"
+            "sys.path.insert(0, %r)\nimport alarm\n" % str(A.parent)
+            + "original = Path.open\n"
+            "def interrupt(path, mode='r', *args, **kwargs):\n"
+            "    f = original(path, mode, *args, **kwargs)\n"
+            "    if mode == 'w':\n        f.close()\n        raise OSError('interrupted')\n"
+            "    return f\n"
+            "with patch.object(Path, 'open', interrupt):\n"
+            "    try: alarm.save_state({})\n    except OSError: print('interrupted')\n")
+        rc, out, err = run(["-c", interrupted], env=delivery_env)
+        check("alarm: an interrupted state write preserves the last complete fired IDs",
+              rc == 0 and "interrupted" in out and state.read_bytes() == previous, out + err)
+        for damaged in (b"{", b"[]"):
+            state.write_bytes(damaged)
+            rc, out, err = run([A, "--list"], env=delivery_env)
+            rc2, topic_out, topic_err = run([A, "--list", "busy"], env=delivery_env)
+            check("alarm: damaged firing history %r still allows full and filtered listings" % damaged,
+                  rc == rc2 == 0 and "5 rows" in out and "1 rows" in topic_out
+                  and "A01" in topic_out and "A03" not in topic_out
+                  and all("WARNING:" in s and "last=unknown" in s and "last=never" not in s for s in (out, topic_out)),
+                  out + err + topic_out + topic_err)
+        rc, out, err = run([A, "--add", once, "entry", "another"], env=delivery_env)
+        check("alarm: allocation leaves a non-object firing history untouched",
+              rc != 0 and table.read_bytes() == original and state.read_bytes() == b"[]", out + err)
+        state.write_bytes(b"{")
+        rc, out, err = run([A, "--add", once, "entry", "another"], env=delivery_env)
+        check("alarm: allocation requires a readable firing history", rc != 0 and table.read_bytes() == original, out + err)
         before = (home / "alarms.md").read_text(encoding="utf-8").splitlines()
-        racers = [subprocess.Popen([sys.executable, str(A)] + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # Windows Python needs SystemRoot during startup, even with an isolated kit home.
+        race_env = dict(env, SYSTEMROOT=os.environ["SYSTEMROOT"]) if os.name == "nt" else env
+        racers = [subprocess.Popen([sys.executable, str(A)] + args, env=race_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                   for args in (["--add", "daily 06:00", "study", "racer one"], ["--del", "A02"],
                                ["--add", "daily 06:05", "study", "racer two"])]
         for proc in racers:
@@ -2140,7 +2253,7 @@ def main():
               and sum("racer" in l for l in after) == 2, "\n".join(after))
         lock = home / "ledger.md.lock"
         lock.write_text("", encoding="utf-8")
-        waiter = subprocess.Popen([sys.executable, str(A), "--del", "A01"], env=env, stdout=subprocess.PIPE,
+        waiter = subprocess.Popen([sys.executable, str(A), "--del", "A01"], env=race_env, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE)
         time.sleep(0.8)
         held = (home / "alarms.md").read_text(encoding="utf-8")
@@ -2738,7 +2851,7 @@ def main():
         # a report no push carried is kept for the entry as one open tracker item (it was written nowhere)
         hk = hw / "keep-note"
         hk.mkdir(exist_ok=True)
-        envk = dict(envl, SBK_HOME=str(hk))
+        envk = dict(envl, SBK_HOME=str(hk), SBK_LEDGER=str(hk / "ledger.md"))
         stub = ("import sys; sys.path.insert(0, %r); import session; session.cfg=lambda: {'routing': 'live'}; "
                 "session.running=lambda: []; session.push=lambda *a, **k: False; session.open_session=lambda *a, **k: 3; "
                 % str(KIT / "entry"))
@@ -2755,6 +2868,77 @@ def main():
         led = (hk / "ledger.md").read_text(encoding="utf-8")
         check("entry report: a push that got through adds no tracker item", rc == 0 and "report three" not in led,
               out + err + led)
+        # A held lock must prevent a failed delivery from rewriting the ledger.
+        book = hk / "ledger.md"
+        before = book.read_bytes()
+        lock = book.with_suffix(".md.lock")
+        lock.touch()
+        try:
+            rc, out, err = run(["-c", stub + "session.deliver('entry', 'pending edit')"], env=envk)
+            check("entry report: a busy tracker refuses a write and preserves the existing file and lock",
+                  rc != 0 and "tracker busy" in err and book.read_bytes() == before and lock.exists(), out + err)
+            (hk / "managers" / "topic").mkdir(parents=True)
+            (hk / "alarms.md").write_text("| A01 | once 2030-01-01 09:00 | topic | before contention |\n"
+                                         "| A02 | once 2030-01-01 09:00 | entry | wait for tracker |\n"
+                                         "| A03 | once 2030-01-01 09:00 | topic | after contention |\n", encoding="utf-8")
+            tick = [KIT / "entry" / "alarm.py", "--tick", "--now", "2030-01-01T09:00"]
+            offline = dict(envk, SBK_SESSION_DRYRUN="0")
+            rc, out, err = run(tick, env=offline)
+            state = hk / "state" / "alarms.json"
+            fired = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
+            check("alarm: tracker contention leaves only the blocked delivery pending",
+                  rc == 0 and set(fired) == {"A01", "A03"} and "A02: delivery failed" in out, out + err)
+        finally:
+            if lock.exists():
+                lock.unlink()
+        rc, out, err = run(["-c", stub + "print(session.deliver('entry', 'pending edit'))"], env=envk)
+        check("entry report: retry after release saves one copy", rc == 0 and
+              book.read_text(encoding="utf-8").count("[alarm note] pending edit") == 1, out + err)
+        inbox = hk / "inbox" / "topic.md"
+        inbox.write_text(inbox.read_text(encoding="utf-8").replace("- [ ]", "- [x]"), encoding="utf-8")
+        rc, out, err = run(tick, env=offline)
+        check("alarm: after release only the blocked delivery is retried",
+              rc == 0 and "A02: ledger" in out and "A01:" not in out and "A03:" not in out
+              and inbox.read_text(encoding="utf-8").count("before contention") == 1, out + err)
+        rc, out, err = run(["-c", stub + "session.wake_ok=lambda *a: (False, 'daily limit', {}); "
+                            "print(session.deliver('entry', 'deferred report', scheduled=True))"], env=envk)
+        check("entry report: a scheduled delivery at the wake limit stays open for the next ordinary start",
+              rc == 0 and "[entry note] deferred report" in book.read_text(encoding="utf-8")
+              and "scheduled wake deferred" in out, out + err)
+        rc, out, err = run(["-c", stub + "session.send.ledger.now=lambda: '2099-01-01T09:00:00'; "
+                            "print(session.deliver('entry', 'deferred report')); "
+                            "session.wake_ok=lambda *a: (False, 'daily limit', {}); "
+                            "print(session.deliver('entry', 'deferred report', scheduled=True))"], env=envk)
+        matching = [line for line in book.read_text(encoding="utf-8").splitlines() if "deferred report" in line]
+        check("entry report: an urgent retry promotes the same deferred item at the new time and stays urgent",
+              rc == 0 and len(matching) == 1 and " | 2099-01-01T09:00:00 | [alarm note] deferred report |" in matching[0]
+              and out.count("tracker item " + matching[0].split()[1]) == 2, out + err + repr(matching))
+        rc, out, err = run(["-c", stub + "session.open_session=lambda *a: 0; "
+                            "print(session.deliver('entry', 'during start'))"], env=envk)
+        check("entry report: an already pending start still saves the new message", rc == 0 and
+              "entry start already pending" in out and "[alarm note] during start" in book.read_text(encoding="utf-8"),
+              out + err)
+        (hk / "local").mkdir()
+        (hk / "local" / "goal_check.py").write_text("import sys\nfrom pathlib import Path\n"
+            "Path(__file__).with_suffix('.seen').write_text(sys.stdin.read(), encoding='utf-8')\n", encoding="utf-8")
+        with book.open("a", encoding="utf-8") as f:
+            f.write("- L9999 | open | 2000-01-01T00:00 | previous | ev: \n")
+        samples = ["field A|B", "field A/B", "mail\u2028report", "mail\u2028report"]
+        rc, out, err = run(["-c", stub + "import json; "
+                            "print([session.keep_for_entry(t) for t in %r]); "
+                            "print(json.dumps(session.send.ledger.load()[1], ensure_ascii=True))" % samples], env=envk)
+        records = json.loads(out.splitlines()[-1]) if rc == 0 else []
+        new = [row for row in records if int(row[0][1:]) >= 10000]
+        check("entry report: separators remain distinct and retries reuse the readable five-digit item",
+              rc == 0 and len(new) == 3 and [row[0] for row in new] == ["L10000", "L10001", "L10002"]
+              and json.loads(new[0][3].split("] ", 1)[1]) == samples[0] and samples[1] in new[1][3], out + err)
+        seen = hk / "local" / "goal_check.seen"
+        check("entry report: the home checker sees the submitted text and mail retains the reply reminder",
+              seen.is_file() and seen.read_text(encoding="utf-8") == samples[-1] and len(new) == 3
+              and json.loads(new[-1][3].split("] ", 1)[1]).startswith(samples[-1] + "; reply: "), out + err)
+        rc, out, err = run([KIT / "entry" / "ledger.py", "add", "multi\r\nline"], env=envk)
+        check("ledger: a pasted multi-line goal remains readable on one row", rc == 0 and
+              " | multi line | ev: " in book.read_text(encoding="utf-8"), out + err)
         # names: an existing conversation with an auto title is renamed in its state.json (no rename command exists)
         (hw / "routes.md").write_text("## Names in the session list\n\n| session | shown as |\n|---|---|\n| study | 課｜讀書 |\n",
                                       encoding="utf-8")
@@ -3036,7 +3220,7 @@ def main():
         check("hook requests_reinject: above the threshold tells Claude to hand over and the user to say continue",
               "hand over" in out and "continue" in out and "task.md" in out, out)
         rc, out, _ = run([H / "requests_reinject.py"], evh, envw)
-        check("hook requests_reinject: the hand-over notice comes once per 50k", out.strip() == "", out)
+        check("hook requests_reinject: the hand-over notice comes once until the next main compaction", out.strip() == "", out)
         jl(tt, [user("keep the budget under 200"), usage(240000)])
         rc, out, _ = run([H / "requests_reinject.py"], evh, envw)
         check("hook requests_reinject: 90k further on, the notice still in the conversation is not sent again (L1077 D3)",

@@ -6,8 +6,7 @@
     alarm.py --list [TO]                       show rows and when each last fired (with TO: only that
                                             target's rows, text in full)
     alarm.py --fire A01                        fire one row now
-    alarm.py --prune                           delete one-time rows that already fired (the daily "slim" row
-                                            runs it too)
+    alarm.py --prune                           manually remove one-time rows matching a recorded firing time
     alarm.py --add "WHEN" TO "TEXT"            add a row with the next free A-id (taken under a lock, so two
                                             sessions adding at once never get the same id); prints the id
     alarm.py --del A07 [A08 ...]               delete those rows and no other, under the same lock; prints each
@@ -127,14 +126,23 @@ def unread_rows(now):
 
 def load_state():
     try:
-        return json.loads(state_file().read_text(encoding="utf-8"))
-    except Exception:
+        state = json.loads(state_file().read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return {}
+    if not isinstance(state, dict):
+        raise ValueError("alarm firing history must be a JSON object")
+    return state
 
 
 def save_state(st):
-    state_file().parent.mkdir(parents=True, exist_ok=True)
-    state_file().write_text(json.dumps(st, indent=1), encoding="utf-8")
+    path = state_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".%d.tmp" % os.getpid())
+    try:
+        tmp.write_text(json.dumps(st, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _month_before(now, day):
@@ -181,9 +189,9 @@ def fire(row, late=False, now=None):
     if to == "handover":
         import handover
         return handover.check_all()
-    if to == "slim":  # old ticked inbox lines and Closed lines to archive files (slim.py), fired one-time rows
+    if to == "slim":
         import slim
-        return slim.daily(now) + "; " + prune(now)
+        return slim.daily(now)
     if to == "entry":
         mark = "[alarm %s]" % row["id"]
         with ledger.locked():
@@ -735,7 +743,14 @@ def tick(now):
         if row["id"] not in st and kind != "once" and now - sched > FIRST_SIGHT:
             st[row["id"]] = key  # a row just added: start from its next time, do not fire a past one
             continue
-        print("%s: %s" % (row["id"], fire(row, late=now - sched > LATE, now=now)))
+        try:
+            result = fire(row, late=now - sched > LATE, now=now)
+        except (OSError, ledger.TrackerBusy) as exc:
+            print("%s: delivery failed: %s" % (row["id"], exc))
+            continue
+        print("%s: %s" % (row["id"], result))
+        if result.startswith("no session folder: "):
+            continue
         st[row["id"]] = key
     save_state(st)
     kept = keep_entry(now)
@@ -776,21 +791,28 @@ def tick(now):
 def listing(now, to=None):
     """All rows with their text cut to 50 characters, or one target's rows in full (a topic finds its own
     rows without opening the whole table)."""
-    st = load_state()
+    try:
+        st = load_state()
+        default_last = "never"
+    except (OSError, ValueError) as exc:
+        print("WARNING: cannot read alarm firing history: %s" % exc)
+        st = {}
+        default_last = "unknown"
     rows = read_rows()
+    ids = [r["id"] for r in rows]
     if to:
-        rows = [r for r in rows if r["to"] == to]
+        normalize = str.lower if to.lower() in ("entry", "handover", "slim") else os.path.normcase
+        rows = [r for r in rows if normalize(r["to"]) == normalize(to)]
     for row in rows:
         res = due_time(row["when"], now)
         print("%-4s %-24s -> %-10s last=%s  %s" % (row["id"], row["when"], row["to"],
-                                                 st.get(row["id"], "never"), row["text"] if to else row["text"][:50]))
+                                                 st.get(row["id"], default_last), row["text"] if to else row["text"][:50]))
         if not res:
             print("     ^ cannot read the schedule")
     print("%d rows" % len(rows))
     for line in unread_rows(now):
         print(line)
-    ids = [r["id"] for r in rows]
-    dup = sorted({i for i in ids if ids.count(i) > 1})
+    dup = sorted({r["id"] for r in rows if ids.count(r["id"]) > 1})
     if dup:
         print("WARNING: the same id on more than one row: %s (they share one fired state; give one a new id with --add)" % ", ".join(dup))
     c = session.cfg()
@@ -830,9 +852,7 @@ def add(when, to, text, now):
 
 
 def prune(now):
-    """Delete one-time rows that already fired (the inbox line and logs/alarm.log keep the record). Sessions
-    read the table to add or find rows; left alone it grew to 194 rows, 105 KB, about 75k characters for each
-    whole read. Under the same lock as add(), so a row added meanwhile is not lost."""
+    """Remove one-time rows whose schedule matches the recorded firing time, on an explicit prune."""
     with ledger.locked():
         st = load_state()
         p = alarms_file()

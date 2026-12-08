@@ -84,7 +84,7 @@ def _read(path):
 
 def _write(path, text):
     tmp = path.with_name(path.name + ".slim.tmp")
-    tmp.write_text(text, encoding="utf-8", newline="")
+    tmp.write_bytes(text.encode("utf-8"))
     os.replace(tmp, path)
 
 

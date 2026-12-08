@@ -2,6 +2,7 @@
 """The learning loop's numbers: what the user corrected and confirmed, from the 和 AI 協作 note.
 
     learn.py add 糾正|做對 "kind of mistake / way of working" "the user's own words"
+    learn.py add self-found "kind" "the AI's observation"   log it without counting user feedback
     learn.py trend [--now 2000-01-31]       this week vs last week, kinds that came back, hook candidates
     learn.py group [--since 2000-01-01]     lines since a date (default: 7 days) grouped by kind, most first
     learn.py pref "kind" "one sentence"     write a sorted preference (after the user agreed); it replaces the
@@ -58,9 +59,7 @@ DEFAULT_BUDGET = 25
 LINE = re.compile(r"^-\s*(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(.+)$")
 CORR = {"糾正", "correction", "corrected"}
 GOOD = {"做對", "confirmed", "confirm"}
-# A line the AI writes about a mistake nobody pointed out must be told apart from the user's words: counts read it.
-SELF_NOTE = re.compile(r"^(?:[（(][^）)]{0,40}?(?:自己發現|本人沒(?:有)?(?:糾正|評|說|提)|本人未(?:評|糾正|提)|self-found|AI self)"
-                       r"|(?:AI ?)?自己發現[：:，,]|(?:AI )?self-found[:,])", re.I)
+SELF = {"ai 自查", "self-found"}
 STARTER_TAGS = ("（來自原作者，可刪）", "(from the original author; delete if you like)")
 LOG_MAX = 36000   # notes lint warns over 40,000 characters (a real note passed it 2026-12-03, 8 days of lines)
 LOG_KEEP = 24000  # rotate down to about this many
@@ -129,7 +128,7 @@ def rotate(today=None):
         return 0  # nothing reviewed yet: nothing moves
     lines = text.split("\n")
     rows = [i for i, l in enumerate(lines) if LINE.match(l.strip())
-            and LINE.match(l.strip()).group(2).strip().lower() in CORR | GOOD]
+            and LINE.match(l.strip()).group(2).strip().lower() in CORR | GOOD | SELF]
     moved, size = [], 0
     for i in rows[:done]:
         if len(text) - size <= LOG_KEEP:
@@ -207,6 +206,8 @@ def entries(text):
             continue
         kind = m.group(2).strip().lower()
         what = "corr" if kind in CORR else "good" if kind in GOOD else None
+        if kind in SELF:
+            what = "self"
         if what:
             out.append((datetime.date.fromisoformat(m.group(1)), what, m.group(3).strip(), m.group(4).strip()))
     return out
@@ -262,7 +263,7 @@ def group(text, since):
     """{kind: [(date, corr|good, words), ...]} for lines on or after `since`, biggest group first."""
     out = {}
     for d, what, kind, said in entries(text):
-        if d >= since:
+        if d >= since and what != "self":
             out.setdefault(kind, []).append((d, what, said))
     return dict(sorted(out.items(), key=lambda kv: (-len(kv[1]), kv[0])))
 
@@ -372,15 +373,18 @@ def add(kind, what, said, today=None):
     text = p.read_text(encoding="utf-8")
     zh = "## 紀錄" in text  # the note is in the user's language; the kind word follows it
     k = kind.lower()
-    if k not in CORR and k not in GOOD:
-        sys.exit("kind: correction (糾正) or confirmed (做對)")
-    kind = ("糾正" if zh else "correction") if k in CORR else ("做對" if zh else "confirmed")
     said = " ".join(said.strip().strip("「」\"").split())
-    if SELF_NOTE.search(said) and "非本人原話" not in said and "not the user's words" not in said:
-        said = ("（非本人原話）" if zh else "(not the user's words) ") + said
-    old = hook_quote(said, today)
-    if old:  # a hook's quote of older words, not a new correction from the user (2026-12-03: two such lines)
-        said = ("（hook 引的 %s 原話，不是新話）" if zh else "(a hook's quote of the user's words of %s, not new) ") % old + said
+    if k in SELF:
+        kind = "AI 自查" if zh else "self-found"
+        if not said.startswith(("（非本人原話）", "(not the user's words)")):
+            said = ("（非本人原話）" if zh else "(not the user's words) ") + said
+    elif k in CORR or k in GOOD:
+        kind = ("糾正" if zh else "correction") if k in CORR else ("做對" if zh else "confirmed")
+        old = hook_quote(said, today)
+        if old:
+            said = ("（hook 引的 %s 原話，不是新話）" if zh else "(a hook's quote of the user's words of %s, not new) ") % old + said
+    else:
+        sys.exit("kind: correction (糾正), confirmed (做對), or self-found (AI 自查)")
     line = "- %s | %s | %s | 「%s」" % (today.isoformat(), kind, what.replace("|", "/").strip(), said)
     p.write_text(text.rstrip("\n") + "\n" + line + "\n", encoding="utf-8")
     print(line)
