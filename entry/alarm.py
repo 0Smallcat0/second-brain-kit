@@ -345,7 +345,7 @@ def local_checks(now):
     return out
 
 
-def stuck(now):
+def stuck(now, news=None, checks=None):
     """Tell the entry, without being asked, when work is stuck: (1) a topic not running while an unticked inbox
     line of it is older than stuck_min (60): no place under the cap, a wake limit, a start that failed; (2) a
     running topic with such a line whose transcript has not moved for stuck_min; (3) what local/tick_check.py
@@ -364,11 +364,11 @@ def stuck(now):
     for d in sorted(managers.iterdir()):
         if not d.is_dir() or d.name == "entry":
             continue
-        times = [t for t, _ in _inbox_times(d.name)]
-        aged = [t for t in times if (now - t).total_seconds() / 60 >= limit]
+        lines = _inbox_times(d.name)
+        aged = [t for t, _ in lines if (now - t).total_seconds() / 60 >= limit]
         if aged:
-            old[d.name] = (min(aged), len(times))
-    extra = local_checks(now)
+            old[d.name] = (min(aged), [line for _, line in lines])
+    extra = local_checks(now) if checks is None else checks
     if not old and not extra:
         return ""  # nothing old waits: no claude call at all
     try:
@@ -390,7 +390,8 @@ def stuck(now):
     hot = session.hot_all(now)
     import handover
     notes, told = [], []
-    for name, (first, n) in sorted(old.items()):
+    for name, (first, lines) in sorted(old.items()):
+        n = len(lines)
         mins = int((now - first).total_seconds() // 60)
         r = session.find(name, rows)
         if r:
@@ -411,9 +412,14 @@ def stuck(now):
             notes.append("%s is not running: %d unticked inbox line(s), the oldest from %s (%d min); %s"
                          % (name, n, first.strftime("%m-%d %H:%M"), mins, reason))
         told.append(name)
+        if news is not None:
+            news.append(("stuck", name, lines))
     for key, text in extra:
         notes.append(text)
         told.append(key)
+    if news is not None:
+        news.extend(("local", key, text) for key, text in extra)
+        return ""
     if not notes:
         return ""
     running = ", ".join("%s (%s%s)" % (r["name"], r.get("status") or "?", ", hot" if r["name"] in hot else "")
@@ -581,14 +587,12 @@ def owner_words(now):
     return sent
 
 
-def keep_entry(now):
+def keep_entry(now, checks=None):
     """config.json "keep_entry": true (live routing): the entry is the conversation the user talks to, also
     from another device, and the supervisor may stop an idle one (low memory, a restart of the computer).
     When no entry is running, the tick starts it again; the stopped conversation continues. With something
-    new for it (an unticked inbox line, an alarm for it fired since the last start, the user's words waiting,
-    a stuck or report note) at most one try every 10 minutes; with nothing new one every config
-    "keep_entry_idle_min" (default 60) minutes: each start replays the whole conversation (12-06: four in 40
-    minutes with nothing new, on an account at 96%). Outside the daily wake limit (that is for scheduled work)."""
+    new for it, try on this tick. Retry the same undelivered work after 10 minutes; with nothing new
+    try every "keep_entry_idle_min" minutes (default 60). Outside the daily wake limit."""
     c = session.cfg()
     if not c.get("keep_entry") or (c.get("routing") != "live" and not session.dry()):
         return ""
@@ -600,57 +604,62 @@ def keep_entry(now):
         last = datetime.datetime.strptime(rec["last"], "%Y-%m-%dT%H:%M")
     except Exception:
         rec, last = {}, None
-    if last and abs(now - last) < datetime.timedelta(minutes=10):
-        return ""
-
-    note = [""]
-
-    def news():
-        if session.unticked("entry"):
-            return "inbox line"
-        since = str(rec.get("at") or rec.get("last") or "")  # "at": the clock the tracker stamps its items with
-        if any(i[1] == "open" and i[3].startswith("[alarm ") and i[2] > since for i in ledger.load()[1]):
-            return "alarm"  # fire() only writes the tracker item while the entry is not running
-        try:
-            if json.loads(owner_words_file().read_text(encoding="utf-8")).get("pending"):
-                return "user's words"
-        except Exception:
-            pass
-        # stuck() and report() push only to a running entry: run them as if it ran, with a push that sends
-        # nothing and says so, so that nothing is marked as told and the tick's own calls still find it all
-        global local_checks
-        checks = local_checks(now)
-        local_checks = lambda _now: checks  # once per tick: this computer's check also closes browser tabs
-        said, real = [], (session.find, session.push)
-        session.find = lambda n, rows=None: {"name": n} if n == "entry" else real[0](n, rows)
-        session.push = lambda n, text, rows=None: bool(said.append(text))
-        try:
-            stuck(now)
-            report(now)
-        finally:
-            session.find, session.push = real
-        if not said:
-            return ""
-        # the fake push marks nothing as told, so the same note comes back every tick: it is new only when its text changed
-        note[0] = hashlib.md5("\n".join(said).encode("utf-8")).hexdigest()
-        return "stuck or report note" if note[0] != rec.get("note") else ""
-
-    why = ""
+    news = []
     try:
-        why = news()
-    except Exception as e:
-        print("entry: cannot tell whether something is new (%r)" % (e,))
-    idle = float(c.get("keep_entry_idle_min", 60))
-    if not why and last and abs(now - last) < datetime.timedelta(minutes=idle):
-        return ""
-    try:
-        mark.parent.mkdir(parents=True, exist_ok=True)
-        mark.write_text(json.dumps({"last": now.strftime("%Y-%m-%dT%H:%M"), "at": ledger.now(), "note": note[0] or rec.get("note", "")}), encoding="utf-8")
-    except Exception:
+        lines = (send.home() / "inbox" / "entry.md").read_text(encoding="utf-8").splitlines()
+        news.extend(("inbox", line) for line in lines if line.startswith("- [ ]"))
+    except OSError:
         pass
+    try:
+        pending = json.loads(owner_words_file().read_text(encoding="utf-8")).get("pending") or []
+        news.extend(("words", line) for line in pending)
+    except (OSError, ValueError):
+        pass
+    stuck(now, news, checks)
+    complete = True
+    try:
+        items = ledger.load()[1]
+        news.extend(("alarm", i[0], i[2]) for i in items if i[1] == "open" and i[3].startswith("[alarm "))
+        report(now, news, items)
+    except (OSError, UnicodeError) as err:
+        complete = False
+        print("entry: cannot check tracker (%r)" % (err,))
+    # Persist hashes, not the contents of pending messages. An attempted start is not a successful one.
+    keys = {hashlib.sha256(json.dumps(item).encode()).hexdigest(): item for item in news}
+    seen = set(rec.get("seen", ()))
+    attempted = set(rec.get("attempted", ()))
+    if "seen" not in rec:  # an older marker was written before the start returned
+        since = rec.get("at") or rec.get("last") or ""
+        attempted.update(k for k, item in keys.items() if item[0] == "alarm" and item[2] <= since)
+
+    def save(stamp, tried, confirmed):
+        try:
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            mark.write_text(json.dumps({"last": stamp, "attempted": sorted(tried),
+                                        "seen": sorted(confirmed)}), encoding="utf-8")
+        except OSError:
+            pass
+
+    fresh = keys.keys() - attempted - seen
+    waiting = [item[0] for k, item in keys.items() if k not in seen or item[0] in ("inbox", "words")]
+    elapsed = abs(now - last).total_seconds() / 60 if last else float("inf")
+    if not fresh and elapsed < (10 if waiting else float(c.get("keep_entry_idle_min", 60))):
+        if complete and (seen | attempted) - keys.keys():
+            save(rec["last"], keys.keys() & attempted, keys.keys() & seen)
+        return ""
+    if complete:
+        seen.intersection_update(keys)
+    stamp = now.strftime("%Y-%m-%dT%H:%M")
+    save(stamp, keys, seen)
+    already_opened = "entry" in session._OPENED
     rc = session.open_session("entry", "Started again by the alarm tick: the entry was not running. "
                                        "Read task.md and the tracker (status.py) and carry on with what is open.")
-    why = " (new: %s)" % why if why else " (idle heartbeat)"
+    started = rc == 0 and not already_opened and "entry" in session._OPENED
+    if started and keys.keys() - seen:
+        save(stamp, keys, seen | keys.keys())
+    if rc == 0 and not started:
+        return "entry: start already pending"
+    why = " (new: %s)" % ", ".join(sorted(set(waiting))) if waiting else " (idle heartbeat)"
     return ("entry: started again" if rc == 0 else "entry: not running and could not be started (rc %s)" % rc) + why
 
 
@@ -658,12 +667,13 @@ def report_file():
     return send.home() / "state" / "report.json"
 
 
-def report(now):
+def report(now, news=None, items=None):
     """See "Report without being asked" above. Returns the text sent to the entry, or ""."""
     c = session.cfg()
     if c.get("routing") != "live" and not session.dry():
         return ""
-    _, items = ledger.load()
+    if items is None:
+        _, items = ledger.load()
     done = [i for i in items if i[1] == "done"]
     handed = [i for i in items if i[1].startswith("dispatched:")]
     try:
@@ -716,6 +726,9 @@ def report(now):
         notes.append("Handed to %s, which stopped working at %s without closing it: %s %s"
                      % (name, datetime.datetime.fromtimestamp(last).strftime("%m-%d %H:%M"), lid, text[:200]))
         mark_stale[lid] = {"item": its, "at": int(now.timestamp())}
+    if news is not None:
+        news.extend(("report", note) for note in notes)
+        return ""
     sent = ""
     if notes and (session.find("entry") or session.dry()):
         text = ("Report from the alarm tick (nobody asked for it). For a finished item: open the evidence itself; "
@@ -762,7 +775,11 @@ def tick(now):
             continue
         st[row["id"]] = key
     save_state(st)
-    kept = keep_entry(now)
+    cfg = session.cfg()
+    recovery = cfg.get("keep_entry") and (cfg.get("routing") == "live" or session.dry())
+    said = owner_words(now) if recovery else ""
+    checks = local_checks(now) if recovery and (send.home() / "managers").is_dir() else None
+    kept = keep_entry(now, checks)
     if kept:
         print(kept)
     if session.cfg().get("routing") == "live" or session.dry():
@@ -771,10 +788,11 @@ def tick(now):
         for line in session.prune():  # dead rows beside a newer one (12-01: two rows of one topic, two of the entry)
             print("OLD ROW: " + line)
     drain(now)
-    said = owner_words(now)
+    if not recovery or (not said and kept.startswith("entry: started again")):
+        said = owner_words(now)  # send words queued by this tick before the entry was available
     if said:
         print("owner words: %d line(s) sent to the entry:\n  " % said.count("\n- ") + said.replace("\n", "\n  "))
-    jam = stuck(now)
+    jam = stuck(now, checks=checks)
     if jam:
         print("stuck: %d topic(s) told to the entry:\n  " % jam.count("\n- ") + jam.replace("\n", "\n  "))
     told = report(now)
