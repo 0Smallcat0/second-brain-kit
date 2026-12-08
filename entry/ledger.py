@@ -36,7 +36,7 @@ import tempfile
 import time
 from pathlib import Path
 
-LINE = re.compile(r"^- (L\d{4}) \| ([^|]+?) \| ([^|]+?) \| (.*?) \| ev: (.*)$")
+LINE = re.compile(r"^- (L\d{4,}) \| ([^|]+?) \| ([^|]+?) \| (.*?) \| ev: (.*)$")
 CLOSED = ("done", "dropped", "verified")
 LAZY = {"done", "ok", "okay", "fine", "yes", "完成", "做完", "好了", "沒問題", "n/a", "none", "-"}
 # An item about a message from a person (a mail, a LINE/Fiverr message) was closed when the asked
@@ -93,19 +93,20 @@ def load():
     return "\n".join(head).rstrip() + "\n\n" if head else HEADER, items
 
 
+class TrackerBusy(SystemExit):
+    """A CLI write must be retried because another writer still holds the tracker."""
+
+
 def locked(wait=2.0, stale=30.0):
     """Hold the tracker's lock file from load to save. Exclusive create, retry for `wait` seconds; a lock
-    older than `stale` seconds is a crashed writer's and is removed. After `wait` it goes ahead without the
-    lock rather than hang a session (a lost update is rarer than a hung one)."""
+    older than `stale` seconds is reclaimed. A writer that times out asks the caller to retry."""
     lock = path().with_suffix(".md.lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
-    have = False
-    end = time.time() + wait
+    end = time.monotonic() + wait
     while True:
         try:
             os.close(os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-            have = True
-            break
+            return _Held(lock)
         except (FileExistsError, PermissionError):
             try:
                 if time.time() - lock.stat().st_mtime > stale:
@@ -113,12 +114,9 @@ def locked(wait=2.0, stale=30.0):
                     continue
             except OSError:
                 pass
-        except OSError:
-            break
-        if time.time() > end:
-            break
+        if time.monotonic() >= end:
+            raise TrackerBusy("tracker busy; no changes saved, retry")
         time.sleep(0.03)
-    return _Held(lock if have else None)
 
 
 class _Held:
@@ -131,11 +129,10 @@ class _Held:
         return self
 
     def __exit__(self, *exc):
-        if self.lock is not None:
-            try:
-                self.lock.unlink()
-            except OSError:
-                pass
+        try:
+            self.lock.unlink()
+        except OSError:
+            pass
         return False
 
 
@@ -223,7 +220,7 @@ class _Tee:
 
 
 def clean(text):
-    return text.replace("|", "/").replace("\n", " ").strip()
+    return " ".join(text.replace("|", "/").splitlines()).strip()
 
 
 def take(args, flag):
