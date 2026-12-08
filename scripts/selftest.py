@@ -1894,7 +1894,9 @@ def main():
         check("reinject: full list saved", (home / "requests" / "s1.md").exists())
         rc, out, _ = run([H / "requests_reinject.py"], {"transcript_path": str(t2), "session_id": "s1", "source": "compact",
                                                         "hook_event_name": "SessionStart", "agent_id": "ab12"}, env)
-        check("reinject: a subagent's compaction gets none of the main conversation's messages", out.strip() == "", out)
+        last_log = (home / "logs" / "requests_reinject.log").read_text(encoding="utf-8").splitlines()[-1]
+        check("reinject: a subagent's compaction gets none of the main conversation's messages",
+              rc == 0 and not out.strip() and last_log.endswith("subagent ab12 compacted: nothing put back"), last_log)
 
         # ---- vault + read_whole + vault_guard ----
         (vault / "20-29 學習" / "21 課程").mkdir(parents=True)
@@ -3024,7 +3026,7 @@ def main():
         check("hook requests_reinject: above the threshold tells Claude to hand over and the user to say continue",
               "hand over" in out and "continue" in out and "task.md" in out, out)
         rc, out, _ = run([H / "requests_reinject.py"], evh, envw)
-        check("hook requests_reinject: the hand-over notice comes once per 50k", out.strip() == "", out)
+        check("hook requests_reinject: the hand-over notice comes once until the next main compaction", out.strip() == "", out)
         jl(tt, [user("keep the budget under 200"), usage(240000)])
         rc, out, _ = run([H / "requests_reinject.py"], evh, envw)
         check("hook requests_reinject: 90k further on, the notice still in the conversation is not sent again (L1077 D3)",
