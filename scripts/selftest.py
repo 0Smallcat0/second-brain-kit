@@ -74,6 +74,22 @@ def handover_output_paths(tmp):
           stdout + err + str(rows))
 
 
+def inbox_done_pages(tmp):
+    home = tmp / "paged-inbox"
+    home.mkdir()
+    rows = ["- L%04d | done | result" % i for i in range(1, 22)]
+    (home / "ledger.md").write_text("\n".join(rows), encoding="utf-8")
+    env = {"SBK_HOME": str(home), "SBK_MODE_INBOX_NOTICE": "warn"}
+    pages = []
+    for event in ["SessionStart"] + ["UserPromptSubmit"] * 3:
+        rc, out, err = run([KIT / "hooks" / "inbox_notice.py"],
+                           {"cwd": str(home / "entry"), "session_id": "paged", "hook_event_name": event}, env)
+        text = json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
+        pages.append([line for line in text.splitlines() if line in rows])
+    check("inbox: entry prompts show each remaining page once, then stay quiet",
+          pages == [rows[:10], rows[10:20], rows[20:], []] and rc == 0 and not out.strip(), pages)
+
+
 def window_close_tests():
     import ctypes
     from unittest.mock import Mock, call, patch
@@ -1963,6 +1979,7 @@ def main():
     H = KIT / "hooks"
     try:
         handover_output_paths(tmp)
+        inbox_done_pages(tmp)
         window_close_tests()
         session_retire_accounts_test(tmp)
         session_stop_failure_test(tmp)

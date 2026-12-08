@@ -27,6 +27,7 @@ from _common import add_context, config, home, log, mode, read_input  # noqa: E4
 
 OPEN = re.compile(r"^\s*- \[ \]")
 CAP = 9500          # additionalContext is limited to about 10000 characters
+DONE_LIMIT = 10
 
 
 def vault_rules(room):
@@ -113,7 +114,7 @@ def main():
         if done:
             parts.append("Done by a topic session, waiting for your check (%d). Open the evidence itself; if it "
                          "holds, ledger.py verify Lxxxx --evidence \"what you opened\" and send the user one result "
-                         "message (the result itself, not a report):\n%s" % (len(done), "\n".join(done[:10])))
+                         "message (the result itself, not a report):\n%s" % (len(done), "\n".join(done[:DONE_LIMIT])))
     sleep = ""
     try:  # the user is asleep (asleep.py): every session woken tonight hears it once
         import asleep
@@ -143,7 +144,12 @@ def main():
     seen = {k: v for k, v in (seen.items() if isinstance(seen, dict) else [])
             if isinstance(v, dict) and now - float(v.get("ts") or 0) < 14 * 86400}
     before = set((seen.get(sid) or {}).get("shown") or [])
-    seen[sid] = {"shown": news, "ts": now}
+    shown = news
+    if role == "entry" and len(done) > DONE_LIMIT:
+        known = set() if event == "SessionStart" else before
+        page = [line for line in done if line not in known][:DONE_LIMIT]
+        shown = [line for line in news if line in known or line in page or line == sleep]
+    seen[sid] = {"shown": shown, "ts": now}
     try:
         state.parent.mkdir(parents=True, exist_ok=True)
         state.write_text(json.dumps(seen, ensure_ascii=False), encoding="utf-8")
@@ -162,7 +168,7 @@ def main():
                     % (len(new), "\n".join(new)))
         else:
             text = ("Newly done by a topic session (%d new, %d waiting for your check in all); check each as the "
-                    "start-up notice says:\n%s" % (len(new), len(news) - (1 if sleep else 0), "\n".join(new[:10])))
+                    "start-up notice says:\n%s" % (len(new), len(news) - (1 if sleep else 0), "\n".join(new[:DONE_LIMIT])))
         text = "\n".join(head + ([text] if text else []))
     rules = vault_rules(CAP - len(text) - 2) if event == "SessionStart" else ""
     if rules:
