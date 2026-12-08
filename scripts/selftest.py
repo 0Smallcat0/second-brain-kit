@@ -1344,6 +1344,8 @@ def slim_tests(tmp):
           and small.read_bytes() == b"## Closed\r\n- 2026-11-01: L9700 short\r\n", (c2, c3))
     ib = (hs / "inbox" / "t.md").read_text(encoding="utf-8")
     ia = (hs / "inbox" / "archive" / "t.md").read_text(encoding="utf-8") if (hs / "inbox" / "archive" / "t.md").exists() else ""
+    check("slim: two runs archive the original CRLF records exactly once and preserve the active section byte for byte",
+          rc == 0 and c2 == 0 and arch.count(old) == 1 and t.startswith(head) and "L9000" not in t, err)
     check("slim: ticked inbox lines older than a day move to inbox/archive; yesterday's ticked and every unticked line stay",
           i1 > 0 and i2 == 0 and "L9001" in ia and "L9001" not in ib and "L9002" in ib and "L9003" in ib, out + err + ib)
     hsrc = (KIT / "entry" / "handover.py").read_text(encoding="utf-8")
