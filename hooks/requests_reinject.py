@@ -234,8 +234,12 @@ def handover_notice(data, sid):
         return
     if scope:
         hand = read_hand()
+        old = hand.get(scope) or {}
+        # the notice comes again after a compaction: keep the time from before this conversation wrote the file
+        again = old.get("session") == sid and not old.get("picked") and "previous_mtime_ns" in old
         hand[scope] = {"task": str(task), "words": saved, "date": time.strftime("%Y-%m-%d"),
-                       "ts": time.time(), "session": sid, "previous_mtime_ns": task_mtime_ns(task)}
+                       "ts": time.time(), "session": sid,
+                       "previous_mtime_ns": old["previous_mtime_ns"] if again else task_mtime_ns(task)}
         write_hand(hand)
         where = "the hand-over file %s (create it if missing)" % task
         close = ("Then tell the user, in one line in their language, to start a new conversation: it picks "

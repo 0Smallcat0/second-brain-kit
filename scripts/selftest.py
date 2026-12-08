@@ -975,6 +975,9 @@ def v8_tests(tmp, cfg):
     check("hand-over: starting before task.md is updated leaves the hand-over unclaimed",
           rc == 0 and not out.strip() and not json.loads(hf.read_text(encoding="utf-8"))["main"].get("picked"), out + err)
     task.write_text("# task\n- [ ] x\n", encoding="utf-8")
+    (hm / "state" / "handover_notice.json").unlink()  # after a compaction the same conversation hears it again
+    run([H / "requests_reinject.py"], {"cwd": str(v), "hook_event_name": "UserPromptSubmit", "session_id": "old1",
+                                       "transcript_path": str(big), "prompt": "next"}, env)
     rc, out, err = run([H / "requests_reinject.py"], {"cwd": str(v), "hook_event_name": "SessionStart", "source": "startup",
                                                       "session_id": "new1"}, env)
     check("v8 item 5: a new conversation in the notes folder is told 'A hand-over is waiting' and which files to read",
