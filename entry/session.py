@@ -1641,10 +1641,11 @@ def retire_topics(apply=True, now=None):
         if not apply:
             continue
         for r in mine:
+            acct = r.get("account", "")
             if r["alive"]:
-                run_claude(["stop", r["id"]], timeout=60)
-            archive_cloud(r["id"])
-            run_claude(["rm", r["id"]], timeout=60)
+                run_claude(["stop", r["id"]], timeout=60, account=acct)
+            archive_cloud(r["id"], acct)
+            run_claude(["rm", r["id"]], timeout=60, account=acct)
         if dry():
             continue
         line = table_rows[name]

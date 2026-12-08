@@ -1834,6 +1834,34 @@ print('stops=' + ','.join(stops))
     check("refused: a status reply quoting an error code retains its independent evidence", evidence in w, w)
 
 
+def session_retire_accounts_test(tmp):
+    from unittest.mock import patch
+    home = tmp / "retire-accounts"
+    home.mkdir()
+    (home / "routes.md").write_text("| work | topic |\n", encoding="utf-8")
+    rows = [{"name": "topic", "id": "live", "alive": True, "account": "secondary"},
+            {"name": "topic", "id": "old", "alive": False, "account": ""}]
+    calls = []
+
+    def command(args, timeout, account=""):
+        calls.append((*args, account))
+        return 0, ""
+
+    def archive(job, account=""):
+        calls.append(("archive", job, account))
+        return True
+
+    with patch.object(sys, "path", [str(KIT / "entry")] + sys.path):
+        import session
+        with patch.object(session.send, "home", return_value=home), \
+                patch.object(session, "retire_check", return_value=[]), patch.object(session, "rows_all", return_value=rows), \
+                patch.object(session, "run_claude", command), patch.object(session, "archive_cloud", archive):
+            session.retire_topics()
+    check("session retire: each row is stopped if alive, archived and removed on its own account",
+          calls == [("stop", "live", "secondary"), ("archive", "live", "secondary"), ("rm", "live", "secondary"),
+                    ("archive", "old", ""), ("rm", "old", "")], calls)
+
+
 def session_stop_failure_test(tmp):
     home = tmp / "stop-failure"
     home.mkdir()
@@ -1929,6 +1957,7 @@ def main():
     try:
         handover_output_paths(tmp)
         window_close_tests()
+        session_retire_accounts_test(tmp)
         session_stop_failure_test(tmp)
         owner_words_backlog_test(tmp)
         owner_words_checkpoint_test(tmp)
