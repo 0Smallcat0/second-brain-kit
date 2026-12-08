@@ -32,6 +32,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -60,15 +61,17 @@ HEADER = ("# Ledger\n\nOne line per request. Statuses: open, dispatched:<session
           "Close with `ledger.py done Lxxxx --evidence \"...\"`.\n\n")
 
 
-def path():
-    env = os.environ.get("SBK_LEDGER")
-    if env:
-        return Path(env)
+def home():
     base = os.environ.get("SBK_HOME")
     if base:
-        return Path(base) / "ledger.md"
+        return Path(base)
     new, old = Path.home() / ".sbk", Path.home() / ".claude" / "sbk"  # old: before 0.2.5
-    return (old if (not new.exists() and old.exists()) else new) / "ledger.md"
+    return old if (not new.exists() and old.exists()) else new
+
+
+def path():
+    env = os.environ.get("SBK_LEDGER")
+    return Path(env) if env else home() / "ledger.md"
 
 
 _tail = []  # lines after the first item that are not items: load() sets them, save() writes them back
@@ -247,18 +250,26 @@ def compose(args):
 
 
 def goal_refusal(text):
-    """Optional <SBK_HOME>/local/goal_check.py: it gets a tracker or dispatch text on stdin and prints why that text
+    """Optional <SBK_HOME>/local/goal_check.py: it gets the submitted text before generated reply notes, saved
+    quotations from previous edits, and inbox formatting. It reads UTF-8 on stdin and prints why that submission
     must not go out; `ledger.py add/edit` and send.py's dispatch then stop with those words. No file, no output, a
     failure or more than 30 s: the text passes."""
-    p = path().parent / "local" / "goal_check.py"
-    if not p.is_file():
-        return ""
     try:
-        r = subprocess.run([sys.executable, "-X", "utf8", str(p)], input=text, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=30)
+        p = home() / "local" / "goal_check.py"
+        if not p.is_file():
+            return ""
+        # A helper started by the check can inherit its standard handles. Wait only for the check itself.
+        with tempfile.TemporaryFile() as src, tempfile.TemporaryFile() as out:
+            src.write(text.encode("utf-8", errors="replace"))
+            src.seek(0)
+            r = subprocess.run([sys.executable, "-X", "utf8", str(p)], stdin=src, stdout=out,
+                               stderr=subprocess.DEVNULL, env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=30)
+            if r.returncode:
+                return ""
+            out.seek(0)
+            return out.read().decode("utf-8", errors="replace").strip()
     except Exception:
         return ""
-    return (r.stdout or "").strip() if r.returncode == 0 else ""
 
 
 def refuse(text):
@@ -295,11 +306,14 @@ def cmd_edit(args):
         it = find(items, lid)
         if it[1] in CLOSED:
             sys.exit("already closed: add a new item instead")
-        m = re.search(r'; said: "(.*)"$', it[3])
+        previous = it[3]
+        if previous.endswith("; " + REPLY_NOTE):
+            previous = previous[:-len(REPLY_NOTE) - 2]
+        m = re.search(r'; said: "(.*)"$', previous)
         if m:  # the user's earlier words stay; a correction's words are added after them
             n = re.search(r'; said: "(.*)"$', text)
             text = (text[:n.start()] if n else text) + '; said: "' + m.group(1) + ('" / "' + n.group(1) if n else "") + '"'
-        it[3] = text
+        it[3] = with_reply_note(text)
         save(head, items)
     print(it[0], "edited")
 
