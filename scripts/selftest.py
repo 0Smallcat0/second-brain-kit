@@ -604,6 +604,11 @@ def learn_loop_tests(tmp, cfg):
                        env=dict(envl, CLAUDE_CONFIG_DIR=str(cc)))
     check("learn: the same words on the day the hook dates them are the user's words", rc == 0 and out.startswith(
         "- 2026-10-27 | 糾正 | 自加限制 | 「範例原話」"), out + err)
+    for words, marked in (("（A02 worker 自己發現）時間寫錯", True), ("自己發現：照報告改了規則", True),
+                          ("（本人沒糾正，主管自己發現）刪了檔", True), ("你要自己發現問題", False)):
+        rc, out, err = run([LE, "add", "correction", "kind-self", words, "--now", "2026-12-20"], env=envl)
+        check("learn: the AI's own find is marked as not the user's words, the user's words are not: %s" % words,
+              rc == 0 and ("「（非本人原話）%s」" % words in out) == marked and (marked or "「%s」" % words in out), out + err)
     with note.open("a", encoding="utf-8") as f:
         for i in range(420):
             f.write("- 2026-12-%02d | 糾正 | kind-%d | 「%s」\n" % (14 + i % 6, i % 9, "長" * 80))
@@ -622,7 +627,7 @@ def learn_loop_tests(tmp, cfg):
     rc, out, err = run([LE, "stats", "--now", "2026-12-20"], env=envl)
     st = json.loads(out) if rc == 0 else {}
     check("learn: stats count the archive's lines too (nothing lost by the move)",
-          st.get("lines") == 6 + 2 + 420 + 1 and st.get("corrections") == 5 + 2 + 420 + 1, out + err)
+          st.get("lines") == 6 + 2 + 4 + 420 + 1 and st.get("corrections") == 5 + 2 + 4 + 420 + 1, out + err)
 
 
 def v8_tests(tmp, cfg):
