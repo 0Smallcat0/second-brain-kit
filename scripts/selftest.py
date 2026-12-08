@@ -28,6 +28,7 @@ def check(name, ok, detail=""):
 def run(args, stdin=None, env=None, cwd=None):
     e = dict(os.environ)
     e.pop("CLAUDE_JOB_DIR", None)   # the tests must not depend on being run from a background session
+    e.pop("CLAUDE_CODE_SESSION_ID", None)  # nor on which session runs them (ledger.py reads the start folder from it)
     e.pop("SBK_HOME_CONFIG_DIR", None)  # nor on one started on another account (it names the real home: 14 false FAILs)
     e.update(env or {})
     r = subprocess.run([PY] + [str(a) for a in args], input=(json.dumps(stdin) if stdin is not None else ""),
@@ -1822,6 +1823,24 @@ def main():
         led = (home / "ledger.md").read_text(encoding="utf-8")
         check("ledger: a topic cannot close an item another topic owns (tick your line, tell the owner)",
               rc != 0 and "belongs to study" in err and ("- %s | dispatched:study |" % lo) in led, out + err)
+        # 12-04: a topic's session ran `cd <home> && ledger.py done` on another topic's item: the cwd named no topic
+        sid = "00000000-0000-4000-8000-00000000beef"
+        cfg = home.parent / "guardcc"
+        (cfg / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(lab_dir.resolve()))).mkdir(parents=True, exist_ok=True)
+        (cfg / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(lab_dir.resolve())) / (sid + ".jsonl")).write_text("", encoding="utf-8")
+        senv = dict(env, CLAUDE_CONFIG_DIR=str(cfg), CLAUDE_CODE_SESSION_ID=sid)
+        rc, out, err = run([L, "done", lo, "--evidence", "my part: notebook made, 39 sources"], env=senv, cwd=str(home))
+        check("ledger: a topic's session that cd'ed out of its folder still cannot close another topic's item",
+              rc != 0 and "belongs to study" in err, out + err)
+        rc, out, err = run([L, "done", lo, "--evidence", "my part: notebook made, 39 sources"], env=senv, cwd=str(study_dir))
+        check("ledger: nor by cd'ing into the owner's folder (the folder the session started in decides)",
+              rc != 0 and "belongs to study" in err, out + err)
+        jd = home.parent / "guardjob"
+        jd.mkdir(parents=True, exist_ok=True)
+        (jd / "state.json").write_text(json.dumps({"cwd": str(lab_dir)}), encoding="utf-8")
+        rc, out, err = run([L, "done", lo, "--evidence", "my part: notebook made, 39 sources"], env=dict(env, CLAUDE_JOB_DIR=str(jd)), cwd=str(home))
+        check("ledger: a background session's start folder (its job state) counts too",
+              rc != 0 and "belongs to study" in err and ("- %s | dispatched:study |" % lo) in (home / "ledger.md").read_text(encoding="utf-8"), out + err)
         rc, out, err = run([L, "done", lo, "--evidence", "all parts measured, table opened"], env=env, cwd=str(study_dir))
         check("ledger: the owning topic closes it", rc == 0 and ("- %s | done |" % lo) in (home / "ledger.md").read_text(encoding="utf-8"), out + err)
         rc, out, err = run([L, "reopen", lo, "study", "--evidence", "closed by mistake: two parts still open"], env=env, cwd=str(entry_dir))

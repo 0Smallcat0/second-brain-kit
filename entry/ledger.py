@@ -27,6 +27,7 @@ topic: a topic handed one part of it (send.py OTHER "..." --ledger L0003) closed
 evidence of its part (11-29). The entry and the owning topic close it; only the entry verifies; reopen
 undoes a wrong close (a topic may only reopen an item into itself).
 """
+import json
 import os
 import re
 import sys
@@ -292,12 +293,67 @@ def cmd_dispatch(args):
     print(it[0], "->", args[1])
 
 
+def _topic_of(p, base):
+    """'entry' or the NAME of <base>/managers/NAME/... that path p is in, else None."""
+    p = Path(p).resolve()
+    try:
+        p.relative_to(base / "entry")
+        return "entry"
+    except ValueError:
+        pass
+    try:
+        parts = p.relative_to(base / "managers").parts
+        return parts[0] if parts else None
+    except ValueError:
+        return None
+
+
+def _session_topic(base):
+    """The topic folder this Claude Code session started in, whatever the shell's cwd is now
+    (a `cd ~/.sbk && ledger.py done` from a topic's session otherwise reads as nobody)."""
+    jd = os.environ.get("CLAUDE_JOB_DIR")
+    if jd:
+        try:
+            cwd = json.loads((Path(jd) / "state.json").read_text(encoding="utf-8")).get("cwd")
+            t = cwd and _topic_of(cwd, base)
+            if t:
+                return t
+        except Exception:
+            pass
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", sid):
+        return None
+    slug = lambda p: re.sub(r"[^A-Za-z0-9]", "-", str(p))  # how Claude Code names projects/<start dir>
+    homes = [Path(os.environ["CLAUDE_CONFIG_DIR"])] if os.environ.get("CLAUDE_CONFIG_DIR") else []
+    homes.append(Path.home() / ".claude")
+    names = [("entry", slug(base / "entry"))]
+    if (base / "managers").is_dir():
+        names += [(d.name, slug(d)) for d in (base / "managers").iterdir() if d.is_dir()]
+    names.sort(key=lambda x: len(x[1]), reverse=True)  # managers/math-2 before a managers/math
+    for h in homes:
+        for f in (h / "projects").glob("*/%s.jsonl" % sid):
+            s = f.parent.name
+            for name, t in names:
+                if s == t or s.startswith(t + "-"):
+                    return name
+    return None
+
+
 def caller():
-    """The topic whose folder this runs in (<SBK_HOME>/managers/NAME/...), or None (elsewhere, unknown)."""
+    """The topic this runs for: the topic folder its Claude Code session started in, else the one
+    the cwd is in (<SBK_HOME>/managers/NAME/... or <SBK_HOME>/entry), or None (elsewhere, unknown)."""
     try:
         base = Path(os.environ.get("SBK_HOME") or path().parent).resolve()
-        parts = Path.cwd().resolve().relative_to(base / "managers").parts
-        return parts[0] if parts else None
+    except Exception:
+        return None
+    try:
+        t = _session_topic(base)
+        if t:
+            return t
+    except Exception:
+        pass
+    try:
+        return _topic_of(Path.cwd(), base)
     except Exception:
         return None
 
