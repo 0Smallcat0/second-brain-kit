@@ -675,6 +675,19 @@ def _owner(cwd):
     return ""
 
 
+def _helper(r):
+    """A process that is not a background conversation, started in a folder BELOW a topic's own (a
+    `claude -p` worker whose working folder is a task subfolder), is not that topic's conversation:
+    counted as one it could take the topic's messages, and dedupe() could stop the real one as the extra."""
+    if r.get("kind") in (None, "", "background") or not _owner(r.get("cwd", "")):
+        return False
+    try:
+        rest = Path(r.get("cwd", "")).resolve().parts[len(send.home().resolve().parts):]
+    except Exception:
+        return False
+    return len(rest) > (1 if rest[0].lower() == "entry" else 2)
+
+
 def rows_all():
     """Every kit session `claude agents --json --all` lists, alive or not:
     [{name, id, status, state, alive, kind, startedAt, sessionId}]. pid and status exist only while the
@@ -706,6 +719,8 @@ def rows_all():
                 continue
             if not _norm(r.get("cwd", "")).startswith(root):
                 continue  # a session of the user's own with the same name elsewhere is not ours
+            if _helper(r):
+                continue
             out.append({"name": _owner(r.get("cwd", "")) or r["name"], "title": r["name"], "id": r.get("id") or r.get("sessionId", "")[:8], "status": r.get("status", ""),
                         "state": r.get("state", ""),
                         "alive": bool(r.get("pid")) and (r.get("id") or r.get("sessionId", "")[:8]) not in _STOPPED_IDS,

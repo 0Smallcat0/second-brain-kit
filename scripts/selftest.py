@@ -1009,6 +1009,15 @@ def v8_tests(tmp, cfg):
     rc, out, err = run([E / "session.py", "list"], env=envs)
     check("v8 item 10: session list shows a stopped conversation that can be resumed (0.2.7 listed only rows with a pid)",
           "study" in out and "stopped" in out, out + err)
+    helpers = base / "agents-helper.json"
+    helpers.write_text(json.dumps([
+        {"id": "own", "name": "study", "kind": "background", "cwd": str(hs / "managers" / "study" / "job"), "pid": 1, "status": "busy"},
+        {"id": "typed", "name": "typed", "kind": "interactive", "cwd": str(hs / "managers" / "study"), "pid": 2, "status": "idle"},
+        {"id": "helper", "name": "study-web", "kind": "interactive", "cwd": str(hs / "managers" / "study" / "job"), "pid": 3,
+         "status": "busy"}]), encoding="utf-8")
+    rc, out, err = run([E / "session.py", "list"], env=dict(envs, SBK_AGENTS_JSON=str(helpers)))
+    check("a worker started in a subfolder of a topic is not counted as that topic's conversation",
+          "own" in out and "typed" in out and "helper" not in out, out + err)
     rc, out, err = run([E / "session.py", "deliver", "study", "new work"], env=envs)
     check("v8 item 10: delivering to a stopped topic resumes the SAME conversation (claude --resume <id> --bg), not a second empty one",
           "--resume 11111111-aaaa-bbbb-cccc-000000000001" in out and "--bg" in out and "-n study" not in out.split("--resume")[0], out + err)
