@@ -19,12 +19,12 @@
                                             come or owner-todo row; its routes.md row moves to "## Retired"
     session.py open NAME ["first message"]  start NAME in the background in its folder (respects max_sessions);
                                             if NAME has an earlier conversation that stopped, continue that one
-    session.py push NAME "text"             put a short message into the running session NAME
+    session.py push NAME "text"             put a short message into NAME; a failed entry push queues the report and exits 1
     session.py deliver NAME "text" [--ledger L0003] [--scheduled]
-                                            inbox line + tracker first; then push if NAME runs, else continue its
+                                            a topic gets an inbox line first; then push to NAME if running, else continue its
                                             stopped conversation, else open a new one;
                                             --ledger ALARM: a fact or note that is not work (inbox
-                                            line only, no tracker item to close)
+                                            line only for a topic; an undelivered entry note becomes an open tracker item)
     session.py deliver NAME --file PATH     the same, the text read from a UTF-8 file (for scripts: quotes and
                                             line breaks do not survive every command line)
     session.py stop NAME                    stop NAME; its conversation is kept, its state is its task.md
@@ -41,7 +41,7 @@ and named NAME. Background sessions are `claude --bg` (Claude Code's agent view)
 running session through Claude Code's cross-session messaging (ListAgents / SendMessage). The entry is a
 Claude session and sends with its own SendMessage tool; a script (the alarm tick) has no such tool, so
 `push` asks one tiny `claude -p --model haiku` run to deliver the text, which uses a little quota.
-The inbox line is always written first: if anything after it fails, the work still waits there and the
+For a topic the inbox line is always written first: if anything after it fails, the work still waits there and the
 session sees it when it starts (hooks/inbox_notice.py). Nothing here asks a question.
 
 config.json (<SBK_HOME>): "routing" live|inbox (set by `check` at install), "max_sessions" (sessions other
@@ -1327,16 +1327,26 @@ def push_reason(out):
     return " ".join((res or last).split())[:160]
 
 
-def keep_for_entry(text):
-    """A report for the entry that no push carried becomes an open tracker item. The entry reads no inbox
-    file, so without this the words were gone (2026-12-08: a report refused by an account at its weekly
-    limit printed "waits in the inbox" and was written nowhere). "[alarm " makes keep_entry start the entry."""
+def keep_for_entry(text, wake=True):
+    """Save the report in one reversible ledger field. A deferred scheduled note waits for a normal start."""
     ledger = send.ledger
-    tag = "[alarm note] " + ledger.clean(text)
+    ledger.refuse(text)
+    body = ledger.with_reply_note(text)
+    kind = "note"
+    if "|" in body or body.splitlines() != [body]:
+        # A separate label distinguishes encoded fields from existing, literally typed escape sequences.
+        escape = {ord(c): r"\u%04x" % ord(c) for c in "|\u0085\u2028\u2029"}
+        body = json.dumps(body, ensure_ascii=False).translate(escape)
+        kind = "quoted note"
+    urgent, deferred = "[alarm %s] %s" % (kind, body), "[entry %s] %s" % (kind, body)
+    tag = urgent if wake else deferred
     with ledger.locked():
         head, items = ledger.load()
         for i in items:
-            if i[3] == tag and i[1] not in ledger.CLOSED:
+            if i[3] in (urgent, deferred) and i[1] not in ledger.CLOSED:
+                if wake and i[3] == deferred and i[1] == "open":
+                    i[2], i[3] = ledger.now(), urgent
+                    ledger.save(head, items)
                 return i[0]
         lid = "L%04d" % (max([int(i[0][1:]) for i in items] + [0]) + 1)
         items.append([lid, "open", ledger.now(), tag, ""])
@@ -1349,7 +1359,8 @@ def deliver(name, text, lid=None, scheduled=False, now=None):
     A note for the entry with no tracker item of its own that did not get through is kept as one."""
     res = _deliver(name, text, lid, scheduled, now)
     if name == "entry" and lid in (None, "ALARM") and res not in ("pushed", "opened"):
-        res += "; kept as tracker item " + keep_for_entry(text)
+        wake = not res.startswith("scheduled wake deferred:")
+        res += "; kept as tracker item " + keep_for_entry(text, wake)
     return res
 
 
@@ -1368,15 +1379,16 @@ def _deliver(name, text, lid=None, scheduled=False, now=None):
         added = send.deliver(name, text, "ALARM")
     else:
         lid, added = send.dispatch(name, text, lid)
+    wait = "delivery deferred" if name == "entry" else "waits in the inbox"
     if not added and not ref:
         return "already in the inbox"
     c = cfg()
     if c.get("routing") != "live" and not dry():
-        return "inbox only (open %s to start it)" % name
+        return "live routing disabled" if name == "entry" else "inbox only (open %s to start it)" % name
     if scheduled:
         ok, why, st = wake_ok(name, c, now)
         if not ok:
-            return "waits in the inbox: " + why
+            return ("scheduled wake deferred: " if name == "entry" else "waits in the inbox: ") + why
     rows = running()
     note = "New work in your inbox%s: %s" % ((" (" + lid + ")") if lid and lid != "ALARM" else "", send.ledger.clean(text))
     cur = find(name, rows)
@@ -1389,10 +1401,13 @@ def _deliver(name, text, lid=None, scheduled=False, now=None):
         rows = [r for r in rows if r is not cur]
         cur = None
     if cur:
-        res = "pushed" if push(name, note, rows) else "push failed, waits in the inbox"
+        res = "pushed" if push(name, note, rows) else "push failed, " + wait
     else:
+        opened_before = name in _OPENED
         rc = open_session(name, note)
-        res = {0: "opened", 3: "waits in the inbox: session cap"}.get(rc, "waits in the inbox")
+        if name == "entry" and rc == 0 and (opened_before or name not in _OPENED):
+            return "entry start already pending"
+        res = {0: "opened", 3: wait + ": session cap"}.get(rc, wait)
     if scheduled and res in ("pushed", "opened"):
         count_wake(st, name, now)
     return res
@@ -1902,8 +1917,11 @@ def main():
             # already running: open_session starts nothing, so the words went nowhere (seen: the entry's message
             # to a running topic printed "running: <topic> <id>" and never reached it)
             ok = push(a[1], words)
-            print(("words pushed into the running %s" if ok else
-                   "NOT DELIVERED: %s runs and the push failed; use send.py") % a[1])
+            if not ok and a[1] == "entry":
+                print("kept for the entry: tracker item " + keep_for_entry(words))
+            else:
+                print(("words pushed into the running %s" if ok else
+                       "NOT DELIVERED: %s runs and the push failed; use send.py") % a[1])
             rc = 0 if ok else 1
         sys.exit(rc)
     elif cmd == "push" and len(a) >= 3:

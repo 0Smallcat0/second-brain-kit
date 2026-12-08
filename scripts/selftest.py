@@ -2837,7 +2837,7 @@ def main():
         # a report no push carried is kept for the entry as one open tracker item (it was written nowhere)
         hk = hw / "keep-note"
         hk.mkdir(exist_ok=True)
-        envk = dict(envl, SBK_HOME=str(hk))
+        envk = dict(envl, SBK_HOME=str(hk), SBK_LEDGER=str(hk / "ledger.md"))
         stub = ("import sys; sys.path.insert(0, %r); import session; session.cfg=lambda: {'routing': 'live'}; "
                 "session.running=lambda: []; session.push=lambda *a, **k: False; session.open_session=lambda *a, **k: 3; "
                 % str(KIT / "entry"))
@@ -2854,6 +2854,77 @@ def main():
         led = (hk / "ledger.md").read_text(encoding="utf-8")
         check("entry report: a push that got through adds no tracker item", rc == 0 and "report three" not in led,
               out + err + led)
+        # A held lock must prevent a failed delivery from rewriting the ledger.
+        book = hk / "ledger.md"
+        before = book.read_bytes()
+        lock = book.with_suffix(".md.lock")
+        lock.touch()
+        try:
+            rc, out, err = run(["-c", stub + "session.deliver('entry', 'pending edit')"], env=envk)
+            check("entry report: a busy tracker refuses a write and preserves the existing file and lock",
+                  rc != 0 and "tracker busy" in err and book.read_bytes() == before and lock.exists(), out + err)
+            (hk / "managers" / "topic").mkdir(parents=True)
+            (hk / "alarms.md").write_text("| A01 | once 2030-01-01 09:00 | topic | before contention |\n"
+                                         "| A02 | once 2030-01-01 09:00 | entry | wait for tracker |\n"
+                                         "| A03 | once 2030-01-01 09:00 | topic | after contention |\n", encoding="utf-8")
+            tick = [KIT / "entry" / "alarm.py", "--tick", "--now", "2030-01-01T09:00"]
+            offline = dict(envk, SBK_SESSION_DRYRUN="0")
+            rc, out, err = run(tick, env=offline)
+            state = hk / "state" / "alarms.json"
+            fired = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
+            check("alarm: tracker contention leaves only the blocked delivery pending",
+                  rc == 0 and set(fired) == {"A01", "A03"} and "A02: delivery failed" in out, out + err)
+        finally:
+            if lock.exists():
+                lock.unlink()
+        rc, out, err = run(["-c", stub + "print(session.deliver('entry', 'pending edit'))"], env=envk)
+        check("entry report: retry after release saves one copy", rc == 0 and
+              book.read_text(encoding="utf-8").count("[alarm note] pending edit") == 1, out + err)
+        inbox = hk / "inbox" / "topic.md"
+        inbox.write_text(inbox.read_text(encoding="utf-8").replace("- [ ]", "- [x]"), encoding="utf-8")
+        rc, out, err = run(tick, env=offline)
+        check("alarm: after release only the blocked delivery is retried",
+              rc == 0 and "A02: ledger" in out and "A01:" not in out and "A03:" not in out
+              and inbox.read_text(encoding="utf-8").count("before contention") == 1, out + err)
+        rc, out, err = run(["-c", stub + "session.wake_ok=lambda *a: (False, 'daily limit', {}); "
+                            "print(session.deliver('entry', 'deferred report', scheduled=True))"], env=envk)
+        check("entry report: a scheduled delivery at the wake limit stays open for the next ordinary start",
+              rc == 0 and "[entry note] deferred report" in book.read_text(encoding="utf-8")
+              and "scheduled wake deferred" in out, out + err)
+        rc, out, err = run(["-c", stub + "session.send.ledger.now=lambda: '2099-01-01T09:00:00'; "
+                            "print(session.deliver('entry', 'deferred report')); "
+                            "session.wake_ok=lambda *a: (False, 'daily limit', {}); "
+                            "print(session.deliver('entry', 'deferred report', scheduled=True))"], env=envk)
+        matching = [line for line in book.read_text(encoding="utf-8").splitlines() if "deferred report" in line]
+        check("entry report: an urgent retry promotes the same deferred item at the new time and stays urgent",
+              rc == 0 and len(matching) == 1 and " | 2099-01-01T09:00:00 | [alarm note] deferred report |" in matching[0]
+              and out.count("tracker item " + matching[0].split()[1]) == 2, out + err + repr(matching))
+        rc, out, err = run(["-c", stub + "session.open_session=lambda *a: 0; "
+                            "print(session.deliver('entry', 'during start'))"], env=envk)
+        check("entry report: an already pending start still saves the new message", rc == 0 and
+              "entry start already pending" in out and "[alarm note] during start" in book.read_text(encoding="utf-8"),
+              out + err)
+        (hk / "local").mkdir()
+        (hk / "local" / "goal_check.py").write_text("import sys\nfrom pathlib import Path\n"
+            "Path(__file__).with_suffix('.seen').write_text(sys.stdin.read(), encoding='utf-8')\n", encoding="utf-8")
+        with book.open("a", encoding="utf-8") as f:
+            f.write("- L9999 | open | 2000-01-01T00:00 | previous | ev: \n")
+        samples = ["field A|B", "field A/B", "mail\u2028report", "mail\u2028report"]
+        rc, out, err = run(["-c", stub + "import json; "
+                            "print([session.keep_for_entry(t) for t in %r]); "
+                            "print(json.dumps(session.send.ledger.load()[1], ensure_ascii=True))" % samples], env=envk)
+        records = json.loads(out.splitlines()[-1]) if rc == 0 else []
+        new = [row for row in records if int(row[0][1:]) >= 10000]
+        check("entry report: separators remain distinct and retries reuse the readable five-digit item",
+              rc == 0 and len(new) == 3 and [row[0] for row in new] == ["L10000", "L10001", "L10002"]
+              and json.loads(new[0][3].split("] ", 1)[1]) == samples[0] and samples[1] in new[1][3], out + err)
+        seen = hk / "local" / "goal_check.seen"
+        check("entry report: the home checker sees the submitted text and mail retains the reply reminder",
+              seen.is_file() and seen.read_text(encoding="utf-8") == samples[-1] and len(new) == 3
+              and json.loads(new[-1][3].split("] ", 1)[1]).startswith(samples[-1] + "; reply: "), out + err)
+        rc, out, err = run([KIT / "entry" / "ledger.py", "add", "multi\r\nline"], env=envk)
+        check("ledger: a pasted multi-line goal remains readable on one row", rc == 0 and
+              " | multi line | ev: " in book.read_text(encoding="utf-8"), out + err)
         # names: an existing conversation with an auto title is renamed in its state.json (no rename command exists)
         (hw / "routes.md").write_text("## Names in the session list\n\n| session | shown as |\n|---|---|\n| study | 課｜讀書 |\n",
                                       encoding="utf-8")

@@ -725,7 +725,7 @@ def tick(now):
             continue
         try:
             result = fire(row, late=now - sched > LATE, now=now)
-        except OSError as exc:
+        except (OSError, ledger.TrackerBusy) as exc:
             print("%s: delivery failed: %s" % (row["id"], exc))
             continue
         print("%s: %s" % (row["id"], result))
