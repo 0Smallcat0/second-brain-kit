@@ -172,7 +172,7 @@ def find_vault(start=None):
 
 # ---------- transcript helpers ----------
 
-def iter_records(path, *, strict=False):
+def iter_records(path):
     try:
         with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
             for line in f:
@@ -184,8 +184,6 @@ def iter_records(path, *, strict=False):
                 except Exception:
                     continue
     except Exception:
-        if strict:
-            raise
         return
 
 

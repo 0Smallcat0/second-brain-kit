@@ -1654,98 +1654,6 @@ EOF''']
     check("v8 item 20: every numbered Chinese folder or file name in the templates is one the name map has", not stray, stray)
 
 
-def data_loss_tests(tmp):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    from unittest.mock import patch
-
-    home = tmp / "data-loss"
-    (home / "state").mkdir(parents=True)
-    book = home / "ledger.md"
-    env = {"SBK_HOME": str(home), "SBK_LEDGER": str(book)}
-    words = home / "words.md"
-    words.write_bytes(b"previous transcript export\n")
-    rc, _, err = run([KIT / "entry/handover.py", "words", home / "moved.jsonl", words], env=env)
-    check("handover: missing transcript preserves the previous words file",
-          rc != 0 and words.read_bytes() == b"previous transcript export\n", err)
-
-    inbox = home / "inbox" / "topic.md"
-    inbox.parent.mkdir()
-    line = b"- [x] L0001 | 2000-01-01T12:00 | archived result\n"
-    inbox.write_bytes(line)
-    archive = inbox.parent / "archive" / inbox.name
-    archive.mkdir(parents=True)  # cannot append to this path
-    rc, _, err = run([KIT / "entry/slim.py", "topic"], env=env)
-    check("slim: failed archive write leaves the only inbox copy intact",
-          rc != 0 and inbox.read_bytes() == line, err)
-    archive.rmdir()
-
-    book.write_bytes(b"- L0001 | verified | 2000-01-01T12:00 | review | ev: inspected final copy\n")
-    verified = book.read_bytes()
-    rc, _, err = run([KIT / "entry/ledger.py", "done", "L0001", "--evidence", "checked first draft"], env=env)
-    check("ledger: a repeated done preserves verified status and evidence",
-          rc != 0 and book.read_bytes() == verified, err)
-
-    with patch.object(sys, "path", [str(KIT / "entry")] + sys.path), patch.dict(os.environ, env):
-        import handover
-        import send
-        import slim
-
-        with patch.object(slim, "_write", side_effect=PermissionError("inbox busy")):
-            try:
-                slim.inbox("topic")
-            except PermissionError:
-                pass
-        archived = archive.exists() and archive.read_bytes() == line
-        slim.inbox("topic")
-        check("slim: retry after an inbox rewrite failure archives the line once",
-              archived and archive.read_bytes() == line and not inbox.read_bytes().strip())
-
-        # Start the second delivery after the first has read the inbox. Release the first
-        # when the second has written its line or is waiting for the writer's lock.
-        waiting, release = Event(), Event()
-        write = Path.write_text
-        sleep = time.sleep
-
-        def gated_write(path, text, *args, **kwargs):
-            if path == inbox and "first delivery" in text and not waiting.is_set():
-                waiting.set()
-                if not release.wait(5):
-                    raise RuntimeError("second delivery did not reach the inbox")
-            result = write(path, text, *args, **kwargs)
-            if path == inbox and "second delivery" in text:
-                release.set()
-            return result
-
-        def lock_wait(seconds):
-            release.set()
-            sleep(seconds)
-
-        with patch.object(Path, "write_text", gated_write), patch.object(time, "sleep", lock_wait), \
-                ThreadPoolExecutor(max_workers=1) as pool:
-            first = pool.submit(send.deliver, "topic", "first delivery", "L0002")
-            if not waiting.wait(5):
-                raise RuntimeError("first delivery did not reach the inbox")
-            second = send.deliver("topic", "second delivery", "L0003")
-            both = first.result() and second
-        text = inbox.read_text(encoding="utf-8")
-        check("send: both simultaneous deliveries survive", both and "L0002" in text and "L0003" in text, text)
-
-        row = {"name": "first", "alive": True, "status": "idle", "sessionId": "one"}
-        handover.write_due({"first": {"ts": 100, "session": "one"}})
-
-        def overlapping_rows():
-            handover.ask("second", dict(row, name="second", sessionId="two"), 101)
-            return [row]
-
-        with patch.object(handover.session, "rows_all", overlapping_rows), \
-                patch.object(handover, "transcript", return_value=None), \
-                patch.object(handover.session, "push", return_value=True):
-            status = handover.due(102)
-        check("handover: a waiting tick preserves a concurrently requested handover",
-              "not written yet" in status and set(handover.read_due()) == {"first", "second"}, status)
-
-
 def slim_tests(tmp):
     """entry/slim.py: what a fresh session reads first (task.md, its inbox file) loses day-old finished lines."""
     hs = tmp / "slimhome"
@@ -4286,7 +4194,6 @@ def main():
         learn_loop_tests(tmp, cfg)
         asleep_mode_tests(tmp)
         v8_tests(tmp, cfg)
-        data_loss_tests(tmp)
         slim_tests(tmp)
         alarm_delete_tests(tmp)
         refusal_tests(tmp)

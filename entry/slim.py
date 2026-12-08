@@ -171,17 +171,11 @@ def inbox(name, now=None, dry=False):
                 continue  # a line arrived meanwhile: read again
         except OSError:
             return 0
+        _write(f, "\n".join(keep))
         a = f.parent / "archive" / f.name
         a.parent.mkdir(exist_ok=True)
-        block = ("\n".join(move) + "\n").encode("utf-8")
-        with open(a, "a+b") as fh:
-            # A previous run may have archived this block before its inbox rewrite failed.
-            fh.seek(max(0, fh.tell() - len(block)))
-            if fh.read() != block:
-                fh.write(block)
-        if _read(f) != raw:
-            continue
-        _write(f, "\n".join(keep))
+        with open(a, "a", encoding="utf-8", newline="") as fh:
+            fh.write("\n".join(move) + "\n")
         return sum(len(l) + 1 for l in move)
     return 0
 
