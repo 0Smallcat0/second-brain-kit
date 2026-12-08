@@ -778,7 +778,12 @@ def asleep_mode_tests(tmp):
     for words, expected in [("Translate good night into German.", False), ("晚安的英文怎麼說？", False),
                             ("How do you say 'going to bed'?", False), ("Translate this, I am going to bed.", False),
                             ("The example reads \"Later, I am going to bed.\"", False),
+                            ("What if I said \"Good night everyone!\"?", False),
+                            ("Translate this. Good night everyone!", False),
+                            ("Good night, how do you say that in French?", False),
                             ("你繼續看，我要睡了。", True), ("Okay, good night!", True),
+                            ("Good night, see you tomorrow.", True),
+                            ("Good night everyone!", True), ("Thanks for the help. Good night!", True),
                             ("我先去睡覺了，明天繼續。", True)]:
         if state.exists():
             state.unlink()

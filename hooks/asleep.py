@@ -30,13 +30,14 @@ from _common import SKIP_PREFIXES, find_vault, home, log, mode, names  # noqa: E
 GRACE = 10 * 60
 OWNER_SKIP = ("Another Claude session sent a message", "<cross-session-message", "This session is being continued",
               "<<autonomous-loop")
+GREETING = (r"(?:good ?night(?:\s+(?:everyone|everybody|all|folks|team))?|晚安)"
+            r"(?![\s.,!，。！]+(?:how (?:do|would) (?:you|i) (?:say|translate)\b|這句怎麼說))")
 SLEEP = re.compile(
     r"^\s*(?:(?:ok(?:ay)?|好)[,， ]+)?(?:"
-    r"(?:good ?night|晚安)[.!。！\s]*$|"
-    r"(?:(?:i(?:['’]m| am) )?(?:going|off) to (?:bed|sleep)(?: now)?|"
+    rf"(?:{GREETING}|(?:i(?:['’]m| am) )?(?:going|off) to (?:bed|sleep)(?: now)?|"
     r"(?:我(?:要|先|去|準備|該)*|先|去)睡(?:覺)?了?)\s*(?=$|[.!。！，,\n]))|"
-    # A person can give an instruction, then say they are going to bed in the same sentence.
-    r"^(?P<prefix>[^\n:：`'\"「」“”]*[,，])\s*(?:我(?:要|先|去|準備|該)*睡(?:覺)?了|"
+    # An unquoted clause or sentence can precede the sign-off.
+    rf"^(?P<prefix>[^\n:：`'\"「」“”]*[,.!，。！])\s*(?:{GREETING}|我(?:要|先|去|準備|該)*睡(?:覺)?了|"
     r"i(?:['’]m| am) (?:going|off) to (?:bed|sleep)(?: now)?)\s*(?=$|[.!。！，,\n])", re.I)
 
 # name, pattern. Each one is a command that shows a UAC prompt, a password prompt, or runs an installer that
