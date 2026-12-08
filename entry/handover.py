@@ -217,11 +217,13 @@ def words(path, out, replies=20, omit_refusal_replies=False):
             if isinstance(c, str) and c.strip() and not c.startswith(HAND[:40]):
                 other.append(c.strip()[:3000])
         if rec.get("type") == "assistant":
-            texts = [b["text"].strip() for b in (rec.get("message") or {}).get("content") or []
-                     if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip()]
-            if omit_refusal_replies and any(t.startswith(("Thinking:", "API Error:")) or
-                                            "reasoning_extraction" in t for t in texts):
+            msg = rec.get("message") or {}
+            if omit_refusal_replies and (msg.get("stop_details") or {}).get("type") == "refusal":
                 continue
+            texts = [b["text"].strip() for b in msg.get("content") or []
+                     if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip()]
+            if omit_refusal_replies:
+                texts = [t for t in texts if not t.startswith(("Thinking:", "API Error:"))]
             said.extend(t[:1500] for t in texts)
     parts = ["# Words carried over from conversation %s" % Path(path).stem,
              "", "## The user's own words (verbatim, oldest first)", ""]

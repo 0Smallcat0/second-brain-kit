@@ -1941,12 +1941,15 @@ def refusal_tests(tmp):
     peer_text = "Peer context about reasoning_extraction."
     project = tmp / "refusal-config" / "projects" / "sample"
     project.mkdir(parents=True)
+    evidence = "Validated backup checksum 42."
+    status = asst("The error code was reasoning_extraction.")
+    status["message"]["content"].append({"type": "text", "text": evidence})
     for name in names:
         folder = hr / "managers" / name
         folder.mkdir(parents=True)
         (folder / "task.md").write_text("Work in progress\n", encoding="utf-8")
         records = [user(owner_text), {"type": "user", "isMeta": True, "origin": {"kind": "peer", "body": peer_text}},
-                   asst("ordinary reply"), asst("Thinking: private heading\nprivate continuation"),
+                   asst("ordinary reply"), status, asst("Thinking: private heading\nprivate continuation"),
                    asst("API Error: refused", "reasoning_extraction")]
         jl(project / (name + ".jsonl"), records if name != "ready" else [asst("ready")])
     (hr / "state" / "handover_due.json").write_text(json.dumps({"ready": {"ts": 1, "session": "ready"}}), encoding="utf-8")
@@ -1987,6 +1990,7 @@ print('stops=' + ','.join(stops))
     check("refused: the renewal preserves owner and peer messages verbatim and omits whole affected assistant replies",
           rc == 0 and owner_text in w and peer_text in w and "ordinary reply" in w
           and "private heading" not in w and "private continuation" not in w and "API Error: refused" not in w, w)
+    check("refused: a status reply quoting an error code retains its independent evidence", evidence in w, w)
 
 
 def main():
