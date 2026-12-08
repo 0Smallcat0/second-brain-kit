@@ -200,7 +200,7 @@ def worker_wait(path, now=None):
 def words(path, out, replies=20, omit_refusal_replies=False):
     """The user's words, messages from other sessions (the entry), and the last replies, oldest first."""
     mine, other, said = [], [], []
-    for rec in iter_records(path):
+    for rec in iter_records(path, strict=True):
         t = human_text(rec)
         if t and (t.startswith("You take over from the earlier conversation")
                   or (t.startswith("You are the ") and "of second-brain-kit, started in the background" in t[:80])):
@@ -407,6 +407,7 @@ def due(now=None, allow_replacement=True):
         r = latest(name, rows)
         if not r or (rec.get("session") and r["sessionId"] and rec["session"] != r["sessionId"]):
             flags.pop(name)
+            unflag(name)
             out.append("%s: no longer that conversation, flag dropped" % name)
             continue
         task = session.folder(name) / "task.md"
@@ -447,7 +448,6 @@ def due(now=None, allow_replacement=True):
         write_due(flags)
         lost = carry_dropped(name)
         out.append(with_lost("RENEWED (dry run): %s" % name if session.dry() else replace(name, r), lost))
-    write_due(flags)
     return "; ".join(out)
 
 

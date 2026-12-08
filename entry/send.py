@@ -35,14 +35,14 @@ def home():
 
 def deliver(manager, text, lid):
     inbox = home() / "inbox" / (manager + ".md")
-    inbox.parent.mkdir(parents=True, exist_ok=True)
-    line = "- [ ] %s | %s | %s" % (lid, time.strftime("%Y-%m-%dT%H:%M"), ledger.clean(text))
-    existing = inbox.read_text(encoding="utf-8") if inbox.exists() else "# Inbox for %s\n\n" % manager
-    body = [l.split("|", 2)[-1].strip() for l in existing.splitlines() if l.startswith("- [ ] %s |" % lid)]
-    if ledger.clean(text) in body:
-        return False
-    inbox.write_text(existing.rstrip("\n") + "\n" + line + "\n", encoding="utf-8")
-    return True
+    with ledger.locked(lock=inbox.with_suffix(".md.lock")):
+        line = "- [ ] %s | %s | %s" % (lid, time.strftime("%Y-%m-%dT%H:%M"), ledger.clean(text))
+        existing = inbox.read_text(encoding="utf-8") if inbox.exists() else "# Inbox for %s\n\n" % manager
+        body = [l.split("|", 2)[-1].strip() for l in existing.splitlines() if l.startswith("- [ ] %s |" % lid)]
+        if ledger.clean(text) in body:
+            return False
+        inbox.write_text(existing.rstrip("\n") + "\n" + line + "\n", encoding="utf-8")
+        return True
 
 
 def dispatch(manager, text, lid=None):

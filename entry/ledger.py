@@ -406,6 +406,8 @@ def cmd_close(status, args):
                 and not REPLIED.search(ev)):  # a note the old pattern gave for the word "line" no longer blocks
             sys.exit("%s is about a message from a person: say in the evidence where the reply draft is "
                      "(read back) or why no reply is owed (e.g. 'no reply owed: bank notice')" % it[0])
+        if it[1] == "verified" and status != "verified":
+            sys.exit("already verified; reopen the item before changing it")
         it[1], it[4] = status, ev
         save(head, items)
     print(it[0], status)
