@@ -178,7 +178,7 @@ def main():
     alarms = home / "alarms.md"
     n = 0
     if alarms.exists():
-        n = sum(1 for l in alarms.read_text(encoding="utf-8").splitlines() if re.match(r"^\|\s*[A-Za-z]\d+\s*\|", l))
+        n = sum(1 for l in alarms.read_text(encoding="utf-8").splitlines() if re.match(r"^\|\s*[A-Za-z]+\d+\s*\|", l))
     print("\n== Alarms: %d rows ==" % n)
 
 

@@ -100,7 +100,7 @@ def check(plan, home):
     seen = set()
     for a in plan.get("alarms") or []:
         aid = str(a.get("id", ""))
-        if not re.match(r"^[A-Za-z]\d+$", aid) or aid in seen:
+        if not re.match(r"^[A-Za-z]+\d+$", aid) or aid in seen:
             bad.append("alarm id not usable or twice: %r" % aid)
         seen.add(aid)
         if alarm.due_time(str(a.get("when", "")), now) is None:
@@ -205,7 +205,7 @@ def do_items(plan, home, apply, out):
 def do_alarms(plan, home, apply, out):
     p = home / "alarms.md"
     text = p.read_text(encoding="utf-8") if p.exists() else (KIT / "templates" / "alarms.md").read_text(encoding="utf-8")
-    have = {m.group(1) for m in re.finditer(r"(?m)^\|\s*([A-Za-z]\d+)\s*\|", text)}
+    have = {m.group(1) for m in re.finditer(r"(?m)^\|\s*([A-Za-z]+\d+)\s*\|", text)}
     new = []
     for a in plan.get("alarms") or []:
         if a["id"] in have:

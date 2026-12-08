@@ -2153,6 +2153,18 @@ def main():
         check("alarm: --del of an id with no row (or the header word) says so and changes nothing",
               rc != 0 and "no such alarm: A99" in out and "no such alarm: id" in out
               and (home / "alarms.md").read_text(encoding="utf-8") == same, out + err)
+        (home / "alarms.md").write_text(same + "| CE1 | once 2026-11-25 10:00 | study | two letters |\n"
+                                        "| CE-2 | daily 07:00 | study | unreadable id |\n", encoding="utf-8")
+        rc, out, err = run([A, "--list"], env=env)
+        check("alarm: --list shows a two-letter id and names the row whose id it cannot read (and not the header)",
+              "CE1 " in out and "never fires" in out and "CE-2 | daily 07:00 | study" in out
+              and out.count("never fires") == 1, out + err)
+        rc, out, err = run([A, "--tick", "--now", "2026-11-25T10:02"], env=env)
+        check("alarm: a row with a two-letter id fires; the tick names the row it cannot read",
+              "CE1: inbox of study" in out and "never fires" in out and "CE-2:" not in out, out + err)
+        rc, out, err = run([A, "--del", "CE1", "CE-2"], env=env)
+        check("alarm: --del removes a two-letter id and an unreadable-id row, nothing else",
+              rc == 0 and (home / "alarms.md").read_text(encoding="utf-8").splitlines() == same.splitlines(), out + err)
 
         # ---- Full plan: maintenance, monthly rows, computer off, live routing (session.py), wake limits ----
         hw = tmp / "home-wake"

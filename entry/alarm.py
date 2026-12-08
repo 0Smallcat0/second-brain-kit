@@ -3,8 +3,8 @@
 
     alarm.py --tick [--now 2000-01-31T21:05]   fire what is due (run this every 5 minutes)
     alarm.py --loop [--every 300]              stay running and tick every N seconds (see below)
-    alarm.py --list [TO]                       show rows, last fired, next due (with TO: only that target's
-                                            rows, text in full)
+    alarm.py --list [TO]                       show rows and when each last fired (with TO: only that
+                                            target's rows, text in full)
     alarm.py --fire A01                        fire one row now
     alarm.py --prune                           delete one-time rows that already fired (the daily "slim" row
                                             runs it too)
@@ -81,6 +81,7 @@ DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 LATE = datetime.timedelta(minutes=20)     # fired this much after its time: marked (late)
 FIRST_SIGHT = datetime.timedelta(minutes=10)
 MAX_ROWS = 20
+ROW_ID = re.compile(r"^[A-Za-z]+\d+$")     # A01, M01, CE1
 
 
 def alarms_file():
@@ -101,10 +102,27 @@ def read_rows():
         if not line.strip().startswith("|"):
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) < 4 or not re.match(r"^[A-Za-z]\d+$", cells[0]):
+        if len(cells) < 4 or not ROW_ID.match(cells[0]):
             continue
         rows.append({"id": cells[0], "when": cells[1], "to": cells[2], "text": "|".join(cells[3:]).strip()})
     return rows
+
+
+def unread_rows(now):
+    """Table lines that carry a readable schedule but an id read_rows() does not take: they would never fire, so
+    --list and --tick name them (a hand-written two-letter id was dropped without a word)."""
+    try:
+        lines = alarms_file().read_text(encoding="utf-8").splitlines()
+    except Exception:
+        return []
+    out = []
+    for line in lines:
+        s = line.strip()
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if s.startswith("|") and len(cells) >= 4 and not ROW_ID.match(cells[0]) and due_time(cells[1], now):
+            out.append("WARNING: this row never fires, its id is not letters then digits: %s | %s | %s"
+                       % (cells[0] or "(no id)", cells[1], cells[2]))
+    return out
 
 
 def load_state():
@@ -703,6 +721,8 @@ def report(now):
 def tick(now):
     st = load_state()
     rows = read_rows()
+    for line in unread_rows(now):
+        print(line)
     for row in rows:
         res = due_time(row["when"], now)
         if not res:
@@ -767,6 +787,8 @@ def listing(now, to=None):
         if not res:
             print("     ^ cannot read the schedule")
     print("%d rows" % len(rows))
+    for line in unread_rows(now):
+        print(line)
     ids = [r["id"] for r in rows]
     dup = sorted({i for i in ids if ids.count(i) > 1})
     if dup:
@@ -840,8 +862,10 @@ def delete(ids):
         keep = []
         for line in p.read_text(encoding="utf-8").splitlines() if p.exists() else []:
             s = line.strip()
-            first = s.strip("|").split("|")[0].strip() if s.startswith("|") else ""
-            if first in ids and re.match(r"^[A-Za-z]\d+$", first):
+            cells = [c.strip() for c in s.strip("|").split("|")] if s.startswith("|") else [""]
+            first = cells[0]
+            # a row the runner cannot read (unread_rows) can be removed too; the header and the rule line cannot
+            if first in ids and (ROW_ID.match(first) or len(cells) >= 4 and due_time(cells[1], datetime.datetime.now())):
                 gone.setdefault(first, []).append(line)
             else:
                 keep.append(line)
