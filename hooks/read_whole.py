@@ -14,7 +14,7 @@ inside when the vault is named in the command or is the current folder (a cd out
 that cannot be known, ends that). Quotes are respected when the command is cut at && || ; | (an awk program
 'NR>=3 && NR<=9' is one piece), and a heredoc's body is a program's text, not a command.
 
-PreToolUse (WebFetch): in the notes folder, a prompt that asks for a page's exact words (verbatim, 原文, 逐字 ...) is refused
+PreToolUse (WebFetch): from any folder, a prompt that asks for a page's exact words (verbatim, 原文, 逐字 ...) is refused
 when the defuddle CLI is installed: WebFetch answers through a small model's summary, defuddle returns
 the page itself. A PDF is let through, and so is a subagent without a shell (web-fetch, an agent whose
 definition's tools leave out Bash and PowerShell): WebFetch is its only way to the page.
@@ -327,10 +327,6 @@ def pre_webfetch(data, m):
     paraphrases. With defuddle installed, the page itself is one Bash call away."""
     inp = data.get("tool_input") or {}
     if not VERBATIM.search(str(inp.get("prompt") or "")):
-        return
-    cwd = data.get("cwd") or os.getcwd()
-    vault = find_vault(cwd)
-    if not vault or not under(cwd, real(vault)):
         return
     if re.search(r"\.pdf(?:$|[?#])", str(inp.get("url") or ""), re.I) or not shutil.which("defuddle"):
         return

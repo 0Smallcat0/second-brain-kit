@@ -154,8 +154,8 @@ def guard_regressions(tmp):
         event = dict(cwd=str(cwd), tool_name="WebFetch",
                      tool_input={"url": "https://example.invalid/page?x=query_sentinel", "prompt": "Return verbatim text."})
         rc, out, err = run([hooks / "read_whole.py"], event, env)
-        check("read_whole: only the notes folder redirects a verbatim request (%s)" % cwd.name,
-              rc == 0 and not err and ('"permissionDecision": "deny"' in out) == (cwd == vault), out + err)
+        check("read_whole: a verbatim request is redirected from any folder (%s)" % cwd.name,
+              rc == 0 and not err and '"permissionDecision": "deny"' in out, out + err)
     log = (Path(env["SBK_HOME"]) / "logs" / "read_whole.log").read_text(encoding="utf-8")
     check("read_whole: shell log excludes expanded values", "example_sentinel" not in log)
     check("read_whole: web log excludes queries", "query_sentinel" not in log)
