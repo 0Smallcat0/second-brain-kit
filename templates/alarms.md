@@ -8,7 +8,7 @@ that uses quota, so it is capped by config.json `wake_limits` (per day, and minu
 one session). Over the cap the line waits in the inbox. `handover` replaces long background
 conversations with fresh ones (handover.py).
 
-Computer off or asleep: nothing fires then. At the next tick a missed row fires once, marked (late).
+Computer off or asleep: nothing fires then. At the next tick a missed row fires once. A recurring row seen for the first time fires only if due in the last 10 minutes. A reminder over 20 minutes late is marked (late).
 
 `when` is one of:
 - `daily 21:00`
