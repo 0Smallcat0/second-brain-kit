@@ -1384,12 +1384,13 @@ EOF''']
     hg = tmp / "goalhome"
     (hg / "local").mkdir(parents=True)
     (hg / "managers" / "t").mkdir(parents=True)
-    eg = dict(env, SBK_HOME=str(hg))
+    goal_ledger = hg / "records" / "tasks.md"
+    eg = dict(env, SBK_HOME=str(hg), SBK_LEDGER=str(goal_ledger))
     (hg / "local" / "goal_check.py").write_text("import sys\nif 'forbidden-word' in sys.stdin.read():\n    print('refused: say it differently')\n",
                                                 encoding="utf-8")
     rc, out, err = run([E / "ledger.py", "add", "a forbidden-word goal"], env=eg)
     check("goal check: ledger.py add stops with the check's words and writes nothing",
-          rc != 0 and "refused: say it differently" in err and not (hg / "ledger.md").exists(), out + err)
+          rc != 0 and "refused: say it differently" in err and not goal_ledger.exists(), out + err)
     rc, out, err = run([E / "ledger.py", "add", "a plain goal"], env=eg)
     check("goal check: a text the check says nothing about is added", rc == 0 and "L0001" in out, out + err)
     rc, out, err = run([E / "ledger.py", "edit", "L0001", "now with a forbidden-word"], env=eg)
@@ -1400,6 +1401,45 @@ EOF''']
     (hg / "local" / "goal_check.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
     rc, out, err = run([E / "ledger.py", "add", "a forbidden-word goal"], env=eg)
     check("goal check: a check that fails lets the text pass", rc == 0, out + err)
+
+    checker = hg / "local" / "goal_check.py"
+    checker.write_text("import sys\nprint(ascii(sys.stdin.read()))\n", encoding="utf-8")
+    sample = "\u5f85\u8fa6"
+    rc, out, err = run([E / "ledger.py", "add", sample], env=dict(eg, PYTHONIOENCODING="cp1252"))
+    check("goal check: redirected ledger uses the home checker and transmits Unicode unchanged",
+          rc != 0 and ascii(sample) in err and goal_ledger.is_file(), out + err)
+    probe = ("import sys; sys.path.insert(0, %r); import ledger; from unittest.mock import patch\n"
+             "with patch.object(ledger.Path, 'is_file', side_effect=PermissionError):\n"
+             "    ledger.cmd_add(['ordinary request'])" % str(E))
+    rc, out, err = run(["-c", probe], env=eg)
+    check("goal check: unavailable checker metadata still permits an ordinary request", rc == 0, out + err)
+
+    # A checker may start another process that briefly keeps its standard handles open.
+    # Returning from the checker must not wait for that helper to finish.
+    marker = hg / "helper-finished"
+    helper = "import time; from pathlib import Path; time.sleep(2); Path(%r).touch()" % str(marker)
+    checker.write_text("import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', %r])\n" % helper,
+                       encoding="utf-8")
+    rc, out, err = run([E / "ledger.py", "add", "check with a helper"], env=eg)
+    returned_first = not marker.exists()
+    for _ in range(100):
+        if marker.exists():
+            break
+        time.sleep(.05)
+    check("goal check: returning from the checker does not wait for a helper's output handles",
+          rc == 0 and returned_first and marker.is_file(), out + err)
+    checker.unlink()
+    rc, first, err = run([E / "ledger.py", "add", "review mail", "--said", "first quotation"], env=eg)
+    rc2, out, err2 = run([E / "ledger.py", "edit", first.strip(), "review mail later", "--said", "second quotation"], env=eg)
+    edited = goal_ledger.read_text(encoding="utf-8")
+    check("ledger: editing a mail item preserves both quotations and the reply reminder",
+          rc == rc2 == 0 and 'first quotation" / "second quotation' in edited and "reply: if" in edited, err + err2)
+    for lid in [first.strip(), "L0001", "L0001"]:
+        rc, out, err = run([E / "send.py", "t", "same dispatch text", "--ledger", lid], env=eg)
+    inbox = (hg / "inbox" / "t.md").read_text(encoding="utf-8")
+    check("send: equal dispatch text preserves each distinct item and deduplicates its retry",
+          rc == 0 and inbox.count("same dispatch text") == 2 and "- [ ] L0001 |" in inbox
+          and "- [ ] %s |" % first.strip() in inbox, inbox)
 
     # ---- item 25: Ultra ----
     check("v8 item 25: SETUP question 5 and the plan table have Ultra (an Ultra subscriber got the Pro values)",
