@@ -89,30 +89,7 @@ def alarms_file():
 
 
 def table_lock():
-    lock = alarms_file().with_suffix(".md.lock")
-
-    def same_owner(pid):
-        if not session.pid_alive(pid):
-            return False
-        if os.name != "nt":
-            return True
-        import ctypes
-        kernel = ctypes.WinDLL("kernel32")
-        kernel.OpenProcess.restype = ctypes.c_void_p
-        handle = ctypes.c_void_p(kernel.OpenProcess(0x1000, False, int(pid)))
-        if not handle:
-            return True
-        try:
-            created, exited, system, user = (ctypes.c_ulonglong() for _ in range(4))
-            if not kernel.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
-                                          ctypes.byref(system), ctypes.byref(user)):
-                return True
-            # FILETIME is in 100-ns ticks since 1601. A newer process inherited the PID.
-            return created.value / 10000000 - 11644473600 <= lock.stat().st_mtime
-        finally:
-            kernel.CloseHandle(handle)
-
-    return ledger.locked(lock=lock, owner_alive=same_owner)
+    return ledger.locked(lock=alarms_file().with_suffix(".md.lock"), owner_alive=session.pid_alive)
 
 
 def state_file():
@@ -904,17 +881,7 @@ def add(when, to, text, now):
             lines += ["", "| id | when | to | text |", "|---|---|---|---|", row]
         else:
             lines.insert(last + 1, row)
-        try:
-            replace_text(p, "\n".join(lines) + "\n")
-        except PermissionError as exc:
-            if getattr(exc, "winerror", None) not in (5, 32) or last != len(lines) - 2:
-                raise
-            # Windows readers can allow writes while refusing rename. For a final row,
-            # one append preserves all existing bytes, including the table's line endings.
-            with p.open("rb+") as out:
-                out.seek(-1, os.SEEK_END)
-                separator = b"" if out.read(1) in (b"\n", b"\r") else os.linesep.encode("ascii")
-                out.write(separator + (row + os.linesep).encode("utf-8"))
+        replace_text(p, "\n".join(lines) + "\n")
     print(rid)
     return rid
 

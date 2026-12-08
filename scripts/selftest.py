@@ -1759,28 +1759,16 @@ def alarm_delete_tests(tmp):
     lock = home / "alarms.md.lock"
     # An active writer can legitimately hold the table longer than the stale-lock cutoff.
     lock.write_text(str(os.getpid()), encoding="ascii")
+    past = time.time() - 31
+    os.utime(str(lock), (past, past))
     separate_ledger = dict(env, SBK_LEDGER=str(home / "other.md"))
-    after_cutoff = ("import runpy, sys, time\n"
-                    "clock = time.time\ntime.time = lambda: clock() + 31\n"
-                    "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')")
-    busy, _, _ = run(["-c", after_cutoff, importer, plan, "--apply"], env=separate_ledger)
+    busy, _, _ = run([importer, plan, "--apply"], env=separate_ledger)
     held = table.read_bytes()
     lock.unlink(missing_ok=True)
     retry, out, err = run([importer, plan, "--apply"], env=separate_ledger)
     check("alarm: import with a different tracker waits for the table lock and can retry",
           busy != 0 and held == before and retry == 0 and "| Z01 |" in table.read_text(encoding="utf-8"),
           (busy, retry, out, err))
-
-    with table.open("rb"):
-        rc, out, err = run([alarm, "--add", "daily 10:00", "entry", "read handle"], env=env)
-    check("alarm: adding a final row succeeds while another process has the table open for reading",
-          rc == 0 and b"read handle" in table.read_bytes(), (rc, out, err))
-    if os.name == "nt":
-        lock.write_text(str(os.getpid()), encoding="ascii")
-        os.utime(str(lock), (946684800, 946684800))
-        codes = [run([alarm, "--add", "daily 11:00", "entry", "retry"], env=env)[0] for _ in range(2)]
-        check("alarm: consecutive adds reclaim a lock older than its current PID",
-              codes == [0, 0], codes)
 
     original = (b"| A01 | daily 09:00 | entry | target |\n"
                 b"| A02 | once 2030-01-01 09:00 | entry | keep |\n")
