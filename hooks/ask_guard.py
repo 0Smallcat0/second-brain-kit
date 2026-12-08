@@ -25,7 +25,7 @@ from _common import config, human_text, iter_records, log, mode, pretool, read_i
 
 KIT_TEXT = re.compile(r"^(You are (the entry|the [\w-]+ session) of second-brain-kit|Scheduled start:|"
                       r"Started again by the alarm tick|New work in your inbox|Hand-over before this conversation|"
-                      r"Your inbox has)")
+                      r"Your inbox has (?:new work\.\Z|\d+ unticked line\(s\), the newest from .*?; you are idle\.))")
 
 
 def _ts(rec):

@@ -1413,6 +1413,12 @@ def v8_tests(tmp, cfg):
           "allowed 2 min after he typed, 3 min after he answered a dialog, and in a window conversation",
           '"deny"' in a1 and "plain text" in a1 and not a2.strip() and '"deny"' in a3 and not a4.strip() and not a5.strip(),
           [a1[:80], a2, a3[:80], a4, a5])
+    typed = ask([stamp(user("Your inbox has two drafts. Which should I review?"), 0)])
+    nudge = ask([stamp(user("Your inbox has 2 unticked line(s), the newest from ?; you are idle. "
+                            "Take them into task.md now, tick each, and work them."), 0)])
+    resume = ask([stamp(user("Your inbox has new work."), 0)])
+    check("ask_guard: a typed inbox question counts as presence, but the alarm and resume messages do not",
+          not typed.strip() and '"deny"' in nudge and '"deny"' in resume, [typed, nudge, resume])
     # path_escape (11-26..12-01: a Windows path in a heredoc or -c string came out with control characters 14 times)
     def pe(cmd, m="deny"):
         rc, out, _ = run([H / "path_escape.py"], {"tool_name": "Bash", "tool_input": {"command": cmd}},
