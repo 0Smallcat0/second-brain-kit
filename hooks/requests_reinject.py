@@ -267,6 +267,11 @@ def main():
         return handover_notice(data, sid)
     if data.get("source") in ("startup", "resume", "clear", "fork"):
         return handover_pickup(data)
+    if data.get("agent_id"):
+        # a subagent's own context was compacted: transcript_path is the main conversation's, and its user
+        # messages handed to the subagent as "what was asked" replace the brief it was given
+        log("requests_reinject", "subagent %s compacted: nothing put back" % data.get("agent_id"))
+        return
     forget_notice(sid)
     path = data.get("transcript_path")
     if not path:
@@ -298,7 +303,7 @@ def main():
     if saved:
         lines.append("[Full list: %s]" % saved)
     add_context("SessionStart", "\n".join(lines))
-    log("requests_reinject", "reinjected %d of %d messages" % (len(keep), len(msgs)))
+    log("requests_reinject", "reinjected %d of %d messages (input: %s)" % (len(keep), len(msgs), " ".join(sorted(data))))
 
 
 if __name__ == "__main__":
