@@ -630,6 +630,18 @@ FILES_HEAD = re.compile(r"(?i)檔案|^files?\b|where")
 ASK_SEND = re.compile(r"(?<![已剛])寄(?!件)|傳送|傳給|傳出|貼(?:到|給|上)|繳(?:費|款)|報名費|轉帳|匯款|付款|(?<!已)送出"
                       r"|(?<![前已I])(?<!AI )上傳(?!期限|截止)|(?i:\b(?:send|submit|paste|pay)\b)")
 HOLD = re.compile(r"先別|不打算|不用做任何事|不催")  # a row he put on hold is not passed on to send
+# a send word right after 不／別／勿／免 asks for nothing (seen 12-08: 「也不寄信」); 要不要寄 asks him to decide, and
+# 不寄就… says what follows if he does not, so both stay send rows
+NEGATED = re.compile(r"(?:(?<![要用需會])不(?:用|必|要|需要|需)?再?|別再?|勿|無[需須]|(?<!避)免)$")
+OR_ELSE = re.compile(r"^[信件款費]?(?:就|會|則|的話)")
+
+
+def asks_send(head):
+    """A row head that asks him to send, paste, pay or submit."""
+    return not HOLD.search(head) and any(
+        not NEGATED.search(head[:m.start()]) or OR_ELSE.match(head[m.end():]) for m in ASK_SEND.finditer(head))
+
+
 CHECKED = re.compile(r"查核\s*[:：]")
 DRIVE = re.compile(r"[A-Za-z]:[\\/]")
 PATH_END = re.compile(r"[；;、，,（(）)`\n]")
@@ -688,7 +700,7 @@ def unchecked(text, touched=None, me=None):
         mine = me is not None and topic is not None and len(cells) > topic and cells[topic] == me
         if (touched is not None or me is not None) and not (mine or (touched and head[:24] and head[:24] in touched)):
             continue
-        if not ASK_SEND.search(head) or HOLD.search(head):
+        if not asks_send(head):
             continue
         name = head.replace("**", "")
         for _ in range(3):  # side notes in brackets (a status, a time; nested too) are not the row's name

@@ -2396,6 +2396,13 @@ def main():
               "and a deadline word are not; a row's name leaves out its bracketed status note",
               rc == 0 and "可以上傳：上傳表單到報名系統: no 查核" in out and "pay the fee: 查核 file missing"
               in out and "draft" not in out and "fee form" not in out and "Reading list" not in out, out)
+        check_rows(("到場報告，也不寄信", str(art)), ("不用付款，等通知", str(art)), ("要不要寄信給助教", str(art)),
+                   ("不繳費會取消資格", str(art)), ("不寄信，改上傳表單", str(art)))
+        rc, out, _ = run([RN, "--checked", tpath], None, env)
+        check("todo_checked: a negated send word makes no send row; a yes-or-no question, an or-else warning and a "
+              "second send word still do",
+              rc == 0 and "到場報告" not in out and "等通知" not in out and "要不要寄信給助教: no 查核" in out
+              and "不繳費會取消資格: no 查核" in out and "改上傳表單: no 查核" in out, out)
         if old_todo is None:
             tpath.unlink()
         else:
