@@ -9,7 +9,9 @@ looked at an ordinary reply. This hook reads the text that ends the turn and, wh
 
 Which turns: one the user started with a message in their own language (a start or hand-over prompt the
 kit or another session typed is English and its reply is internal); in the entry folder (<SBK_HOME>/entry)
-every turn but a hand-over, since the user reads all of the entry's replies there.
+every turn, hand-overs included, since the user reads all of the entry's replies there. There the floor is
+the one for lines between tool calls (15 letters): "Nothing needs you right now" is 52 letters, and it and a
+hand-over reply were the two English endings that got through on 2026-12-11.
 
 It also runs after each tool call (PostToolUse) in the entry: the lines written between tool calls are on
 the user's screen too, and the Stop check never sees them.
@@ -97,9 +99,9 @@ def turns(path):
 
 def counts(kind, start, entry):
     """Is this turn's reply one the user reads as an answer to them?"""
-    if HAND in start[:600] or start.lstrip().startswith(COURIER):
+    if start.lstrip().startswith(COURIER):
         return False
-    return entry or (kind == "human" and not english(start, MIN_LATIN_START))
+    return entry or (HAND not in start[:600] and kind == "human" and not english(start, MIN_LATIN_START))
 
 
 def in_entry(cwd):
@@ -113,6 +115,11 @@ def foreign_line(text):
     """A text block between two tool calls written in another language. Such lines are short, so the floor
     is low; one with 40+ Chinese characters is a Chinese message that quotes English."""
     return english(text, MIN_LATIN_START, reply=True) and len(CJK.findall(text or "")) < 40
+
+
+def foreign_reply(text, entry):
+    """The text that ends a turn. In the entry a short one counts like a line between tool calls."""
+    return english(text, reply=True) or (entry and foreign_line(text))
 
 
 def last_line(path):
@@ -172,7 +179,7 @@ def main():
         p = sys.argv[sys.argv.index("--scan") + 1]
         entry = "--entry" in sys.argv or "sbk-entry" in p.replace("\\", "/")
         for kind, start, ts, t in turns(p):
-            if english(t, reply=True) and counts(kind, start, entry):
+            if foreign_reply(t, entry) and counts(kind, start, entry):
                 print("%s %s %s" % (ts, kind, " ".join(t.split())[:100]))
         return
     m = mode("reply_lang", "log")
@@ -190,7 +197,7 @@ def main():
     kind, start, _, text = tt[-1]
     text = data.get("last_assistant_message") or text
     entry = in_entry(data.get("cwd") or os.getcwd())
-    if not english(text, reply=True) or not counts(kind, start, entry):
+    if not foreign_reply(text, entry) or not counts(kind, start, entry):
         return
     log("reply_lang", "%s %s: %s" % (data.get("session_id", "")[:8], kind, " ".join(text.split())[:160]))
     if m == "block" and entry:  # block stops only the entry, the one the user reads; topics are logged

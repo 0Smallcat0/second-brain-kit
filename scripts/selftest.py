@@ -1448,10 +1448,19 @@ def v8_tests(tmp, cfg):
     o5 = lang([peer_msg("Hand-over before this conversation is replaced by a fresh one (handover.py). x"), said(eng)], rh / "entry")
     o6 = lang([user("這個合理嗎?"), said(zh), peer_msg("New work in your inbox (L0001): check the fee"), said(eng)], rh / "managers" / "study")
     check("reply_lang: an English reply to the user's Chinese message is stopped once in the entry (a topic only logs it); a Chinese reply with a path, a reply to "
-          "the kit's English start prompt, a topic's reply to another session and the entry's hand-over pass; in the entry a reply "
-          "to another session's message counts (the user reads every entry reply)",
-          not o1.strip() and "這個合理嗎" not in o1 and '"block"' in lang([user("這個合理嗎?"), said(eng)], rh / "entry") and not o2.strip() and not o3.strip() and '"block"' in o4 and not o5.strip() and not o6.strip(),
-          [o1[:60], o2, o3, o4[:60], o5, o6])
+          "the kit's English start prompt and a topic's reply to another session pass; in the entry a reply to another session's "
+          "message or to the hand-over prompt counts (the user reads every entry reply)",
+          not o1.strip() and "這個合理嗎" not in o1 and '"block"' in lang([user("這個合理嗎?"), said(eng)], rh / "entry") and not o2.strip() and not o3.strip() and '"block"' in o4 and '"block"' in o5 and not o6.strip(),
+          [o1[:60], o2, o3, o4[:60], o5[:60], o6])
+    brief = "Nothing needs you right now; I'm still keeping an eye on each item."
+    courier = "You only carry a note to another session."
+    b = [lang([peer_msg("New work in your inbox (L0001)"), said(brief)], rh / "entry"),
+         lang([user("好"), said("好，Windows Terminal 和 GitHub Actions 這兩個我繼續看，有結果再跟你說。")], rh / "entry"),
+         lang([user("好"), said("OK")], rh / "entry"),
+         lang([user("這個合理嗎?"), said(brief)], rh / "managers" / "study"),
+         lang([peer_msg(courier), said(brief)], rh / "entry")]
+    check("reply_lang: in the entry a short English ending is stopped; a short Chinese one, a bare OK, a topic's short one and a courier's pass",
+          '"block"' in b[0] and not any(o.strip() for o in b[1:]), [o[:60] for o in b])
     quote = "> " + eng
     outputs = [lang([user("請核對。"), said(text)], rh / "entry")
                for text in ("摘錄如下。\n\n" + quote, quote, "摘錄如下。\n" + quote + "\n\n" + eng)]
