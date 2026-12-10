@@ -151,6 +151,17 @@
     ],
     "PostToolUse": [
       {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"__KIT__/run.sh\" reply_lang.py",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
         "matcher": "Read",
         "hooks": [
           {

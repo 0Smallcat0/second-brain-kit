@@ -11,9 +11,12 @@ Which turns: one the user started with a message in their own language (a start 
 kit or another session typed is English and its reply is internal); in the entry folder (<SBK_HOME>/entry)
 every turn but a hand-over, since the user reads all of the entry's replies there.
 
+It also runs after each tool call (PostToolUse) in the entry: the lines written between tool calls are on
+the user's screen too, and the Stop check never sees them.
+
 Modes (config.json modes.reply_lang): off; log (default: one line per English reply in
 <SBK_HOME>/logs/reply_lang.log); block (in the entry, stop once and ask for the same reply in the user's
-language; elsewhere still log only).
+language, and after a tool call add a note asking to switch; elsewhere still log only).
     python reply_lang.py --scan <transcript.jsonl> [--entry]   list the English replies of a transcript (replay;
     an entry transcript is told by its project folder name or --entry)
 """
@@ -106,6 +109,64 @@ def in_entry(cwd):
         return False
 
 
+def foreign_line(text):
+    """A text block between two tool calls written in another language. Such lines are short, so the floor
+    is low; one with 40+ Chinese characters is a Chinese message that quotes English."""
+    return english(text, MIN_LATIN_START, reply=True) and len(CJK.findall(text or "")) < 40
+
+
+def last_line(path):
+    """(uuid, text) of the newest thing Claude said in the turn that is running, or None."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 200_000))
+            lines = f.read().split(b"\n")
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if _starts_turn(rec):
+            return None
+        if rec.get("type") == "assistant" and not rec.get("isSidechain") and _text(rec).strip():
+            return rec.get("uuid") or "", _text(rec)
+    return None
+
+
+def after_tool(data, m):
+    """PostToolUse, entry only: the Stop check sees only the reply that ends a turn, and the lines the user
+    reads while the work goes on slipped into English (or German) 15 times in one day. One note per line."""
+    if data.get("agent_id") or not in_entry(data.get("cwd") or os.getcwd()):
+        return
+    found = last_line(data.get("transcript_path") or "")
+    if not found or not foreign_line(found[1]):
+        return
+    uid, text = found
+    sid = str(data.get("session_id", ""))[:8]
+    seen = home() / "state" / "reply_lang-line.txt"
+    key = sid + " " + uid
+    try:
+        if seen.read_text(encoding="utf-8") == key:
+            return
+    except OSError:
+        pass
+    try:
+        seen.parent.mkdir(parents=True, exist_ok=True)
+        seen.write_text(key, encoding="utf-8")
+    except OSError:
+        pass
+    short = " ".join(text.split())[:160]
+    log("reply_lang", "%s line: %s" % (sid, short))
+    if m == "block":
+        emit({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
+              "The line you just wrote (\"%s\") is not in the user's language, and the user reads every line "
+              "here. Say it again now in %s, one short sentence, and write every further line in %s, progress "
+              "notes included." % (short[:80], config().get("language"), config().get("language"))}})
+
+
 def main():
     if "--scan" in sys.argv:
         p = sys.argv[sys.argv.index("--scan") + 1]
@@ -118,6 +179,8 @@ def main():
     if m == "off" or not is_zh(config().get("language")):
         return
     data = read_input()
+    if data.get("hook_event_name") == "PostToolUse":
+        return after_tool(data, m)
     if data.get("stop_hook_active"):
         return
     path = data.get("transcript_path") or ""

@@ -1457,6 +1457,27 @@ def v8_tests(tmp, cfg):
                for text in ("摘錄如下。\n\n" + quote, quote, "摘錄如下。\n" + quote + "\n\n" + eng)]
     check("reply_lang: English block quotes are allowed with Chinese prose, while English answers still block",
           not outputs[0].strip() and all('"block"' in out for out in outputs[1:]), outputs)
+
+    def called(uid):
+        return {"type": "assistant", "uuid": uid, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]}}
+    done = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}
+
+    def between(text, cwd=None, uid="u1", sid="s2", **extra):
+        jl(rt, [user("這個合理嗎?"), dict(said(text), uuid=uid), called(uid + "c"), done])
+        rc, out, _ = run([H / "reply_lang.py"], dict({"hook_event_name": "PostToolUse", "transcript_path": str(rt),
+                                                      "cwd": str(cwd or rh / "entry"), "session_id": sid}, **extra), envr)
+        return out
+    short = "Now L1321 evidence from maintenance."
+    first, again = between(short), between(short)
+    german = between("Ich warte jetzt auf das Ergebnis der Prüfung.", uid="u2")
+    check("reply_lang: a short line in another language between two tool calls in the entry gets one note to switch (no block)",
+          "additionalContext" in first and "block" not in first and not again.strip() and "additionalContext" in german,
+          [first[:80], again, german[:80]])
+    long_zh = "測驗答案寫好了，下面是全文。要交的話請在十二點前回我送，沒回就不交，這次作答作廢，另外我請人核對事實。\n\n" + (eng + "\n") * 6
+    quiet = [between(zh, uid="u3"), between(long_zh, uid="u4"), between(short, cwd=rh / "managers" / "study", uid="u5"),
+             between(short, uid="u6", agent_id="a1")]
+    check("reply_lang: between tool calls, a Chinese line, a Chinese message that quotes English, a topic's line and a subagent's call pass",
+          not any(o.strip() for o in quiet), quiet)
     # ask_guard (11-28: the entry's dialog at 03:03 held it until 14:17 while ~40 reports waited)
     at = base / "ask.jsonl"
 
