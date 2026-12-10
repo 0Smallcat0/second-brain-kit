@@ -3811,6 +3811,14 @@ def main():
               "hand over" in ctx and "start a new conversation" not in ctx and "Say nothing about this to the user" in ctx
               and str((hb / "entry" / "task.md").resolve()) in ctx and flag.exists()
               and json.loads(flag.read_text(encoding="utf-8")).get("entry", {}).get("session") == sid_e, out)
+        first_flag, old_flag = flag.read_text(encoding="utf-8"), {"ts": 100.0, "session": sid_e, "asked": 200.0}
+        flag.write_text(json.dumps({"entry": old_flag}), encoding="utf-8")
+        run([H / "requests_reinject.py"], dict(evb, hook_event_name="SessionStart", source="compact"), envb)
+        rc, out, _ = run([H / "requests_reinject.py"], evb, envb)
+        check("hand-over: the notice after a compaction keeps the flag's first time, so a hand-over already written still counts",
+              "hand over" in out and json.loads(flag.read_text(encoding="utf-8"))["entry"] == old_flag,
+              out + flag.read_text(encoding="utf-8"))
+        flag.write_text(first_flag, encoding="utf-8")
         jy = tmp / "job-young"
         jy.mkdir(exist_ok=True)
         (jy / "state.json").write_text(json.dumps({"createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z",
@@ -3917,6 +3925,22 @@ def main():
         rc, out, err = run([HO, "due"], env=envw2)
         check("hand-over due: once the work ended and the hand-over is written, a busy-forever session is replaced",
               "RENEWED (dry run): work" in out, out + err)
+
+        # "busy" is also what a session shows whose turn is over while a background command stays open
+        def reply(stop):
+            return {"type": "assistant", "message": {"role": "assistant", "stop_reason": stop,
+                                                     "content": [{"type": "text", "text": "ok"}]}}
+        flag.write_text(json.dumps({"work": {"ts": time.time() - 900, "session": sid_w}}), encoding="utf-8")
+        os.utime(tkw, (time.time() - 600, time.time() - 600))
+        jl(tw, [user("go on"), reply("tool_use")])
+        rc, out, err = run([HO, "due"], env=envw2)
+        check("hand-over due: hand-over written but the turn still has a tool call open: it waits",
+              "work: working, waits" in out and "RENEWED" not in out, out + err)
+        jl(tw, [user("go on"), reply("end_turn"), {"type": "system", "subtype": "turn_duration"},
+                dict(user("a subagent's line"), isSidechain=True)])
+        rc, out, err = run([HO, "due"], env=envw2)
+        check("hand-over due: listed busy, but its turn is over and the hand-over written: replaced on this tick",
+              "RENEWED (dry run): work" in out and not flag.exists(), out + err)
         # L0854 F / L0849 2: the tick flags a long running session without any prompt
         jl(tw, [user("go on"), usage(170000)])
         if flag.exists():

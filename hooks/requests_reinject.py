@@ -14,7 +14,7 @@ for the entry), save the user's words to <SBK_HOME>/requests/<session>.md, and r
 an entry the user types into). A kit session running in the background (the entry or a topic, live
 routing) is told to write the hand-over into its own task.md and to say nothing to the user; the hook
 flags it in <SBK_HOME>/state/handover_due.json and the alarm tick replaces it once that file is written
-and the session is idle (entry/handover.py due). The user is never asked to open a conversation there.
+and the session's turn has ended (entry/handover.py due). The user is never asked to open a conversation there.
 
 SessionStart (startup, clear) in the notes folder or the entry folder: when a hand-over is waiting
 in handover.json, say so and name the two files, so the new conversation continues without the user
@@ -215,11 +215,16 @@ def handover_notice(data, sid):
             due = json.loads(flag.read_text(encoding="utf-8"))
         except Exception:
             due = {}
-        due[name] = {"ts": time.time(), "session": str(data.get("session_id") or "")}
-        try:
-            flag.write_text(json.dumps(due, indent=1), encoding="utf-8")
-        except Exception:
-            pass
+        sid_now = str(data.get("session_id") or "")
+        # the notice comes again after every compaction: a new time on the flag of the same conversation made a
+        # hand-over already written stop counting (12-10: one topic flagged again at 12:30 and 12:53, its
+        # hand-over of 12:44 lost that way)
+        if (due.get(name) or {}).get("session") != sid_now:
+            due[name] = {"ts": time.time(), "session": sid_now}
+            try:
+                flag.write_text(json.dumps(due, indent=1), encoding="utf-8")
+            except Exception:
+                pass
         add_context("UserPromptSubmit",
                     "This conversation now carries about %dk tokens (hand-over threshold %dk). After answering "
                     "this message, hand over: update %s (create it if missing; top section \"Now\": "
@@ -227,8 +232,10 @@ def handover_notice(data, sid):
                     "jobs and their output paths, next steps and dates; finished items one line each under "
                     "\"Closed\", the long text appended to task-archive.md next to it). %s The user's words are "
                     "saved in %s. Say nothing about this to the user and do not ask them to open anything: once "
-                    "the file is written and you are idle, the kit replaces this conversation with a fresh one "
-                    "of the same name that reads it."
+                    "the file is written, end your turn; a few minutes later the kit replaces this conversation "
+                    "with a fresh one of the same name that reads it and carries on the work. A background command "
+                    "or agent still running holds that up for as long as an hour: stop the ones you only wait on "
+                    "(TaskStop) once the file says how to start them again."
                     % (n // 1000, limit // 1000, task, HANDOVER_KEEP, saved or "the requests folder"))
         log("requests_reinject", "hand-over notice at %d tokens (%s, background: flagged for the tick)" % (n, name))
         return

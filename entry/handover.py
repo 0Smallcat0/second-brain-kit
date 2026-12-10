@@ -57,7 +57,10 @@ HAND = ("Hand-over before this conversation is replaced by a fresh one (handover
         "the decisions still in force and the user's words that set them (verbatim, with dates), work half "
         "done, background jobs and their output paths, next steps and dates. Every finished item becomes "
         "one line (date, result, evidence path) under \"Closed\" at the bottom; before shortening, append "
-        "the long text to task-archive.md in the same folder. " + HANDOVER_KEEP + " Do only this, then stop. "
+        "the long text to task-archive.md in the same folder. " + HANDOVER_KEEP + " Do only this, then end "
+        "your turn: the fresh conversation starts a few minutes after your turn ends and carries on the work "
+        "from task.md. A background command or agent still running holds that up for as long as an hour, so "
+        "stop the ones you only wait on (TaskStop) once task.md says how to start them again. "
         "Do not reply to the entry and start nothing new.")
 
 # A tracker id as task.md carries an item: a whole token, a letter suffix allowed (L0703a), not part of a
@@ -186,6 +189,39 @@ def running_work(path):
     return [(t, o, ts) for t, (o, ts) in started.items() if t not in done]
 
 
+TURN_OVER = ("end_turn", "stop_sequence", "refusal")
+
+
+def turn_ended(path, chunk=1 << 20):
+    """True when the conversation's last turn is over, so no tool call is running: its last user or
+    assistant record (a subagent's lines aside) is a reply that ended the turn."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - chunk))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError):
+        return False
+    for line in reversed(lines):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("isSidechain") or rec.get("type") not in ("user", "assistant"):
+            continue
+        return rec["type"] == "assistant" and (rec.get("message") or {}).get("stop_reason") in TURN_OVER
+    return False
+
+
+def working(r):
+    """In the middle of a turn now. `claude agents` says "busy" for as long as a background command is alive,
+    turn or no turn: on 12-10 a topic wrote its hand-over, ended its turn at 13:34 and was still "working,
+    waits" 15 minutes later because two shells were open; another waited 32 minutes the same way."""
+    if not (r["alive"] and r["status"] == "busy"):
+        return False
+    return not turn_ended(transcript(r["sessionId"]))
+
+
 def worker_wait(path, now=None):
     """'' when the conversation may be replaced now; else why it waits: background work still running
     that started less than config "handover_worker_max_min" (default 60) minutes ago. Older ones are
@@ -282,7 +318,7 @@ def run(name, wait_min=None):
     old = latest(name, rows)
     if not old:
         return "NOT-RUNNING: " + name
-    if old["alive"] and old["status"] == "busy":
+    if working(old):
         return "BUSY: %s is working" % name
     why = worker_wait(transcript(old["sessionId"]))
     if why:
@@ -305,7 +341,7 @@ def run(name, wait_min=None):
         time.sleep(15)
         cur = session.find(name)
         changed = task.exists() and task.stat().st_mtime > before
-        if changed and cur and cur["status"] == "idle":
+        if changed and cur and not working(cur):
             ok = True
             break
     if not ok:
@@ -397,7 +433,8 @@ def unflag(name):
 def due(now=None, allow_replacement=True):
     """Background sessions that hooks/requests_reinject.py flagged as above the threshold. A flagged session
     was already told to write its hand-over; it is replaced when (a) it is still the flagged conversation,
-    (b) its task.md changed after the flag, (c) it is not working, and (d) its transcript has been quiet for
+    (b) its task.md changed after the flag, (c) it is not in the middle of a turn (working: a background
+    command left running does not count), and (d) its transcript has been quiet for
     config "handover_quiet_min" minutes (default 3: the user may be typing to it). (d) is dropped once the
     flag is older than "handover_max_wait_min" (default 10): a session that keeps getting messages was never
     quiet for 3 minutes and waited 12 minutes past its hand-over (2026-11-26). Otherwise it waits for the
@@ -423,7 +460,7 @@ def due(now=None, allow_replacement=True):
         task = session.folder(name) / "task.md"
         asked = float(rec.get("asked", 0))
         written = task.exists() and task.stat().st_mtime > max(float(rec.get("ts", 0)), asked)
-        busy = r["alive"] and r["status"] == "busy"
+        busy = working(r)
         if busy:
             # a session that is always working never reaches an idle moment (contest 11-26, flagged 15:27,
             # "working, waits" all evening): after handover_busy_max_min it is asked once more to write the
@@ -505,7 +542,7 @@ def refused(now=None):
     gap = float(session.cfg().get("refusal_renew_min", 60)) * 60
     out = []
     for r in session.rows_all():
-        if not r["alive"] or r["status"] == "busy" or (r.get("kind") and r["kind"] != "background"):
+        if not r["alive"] or (r.get("kind") and r["kind"] != "background") or working(r):
             continue
         src = transcript(r["sessionId"])
         cat = last_refusal(src) if src else ""
@@ -595,7 +632,7 @@ def ask(name, r, now=None):
     turn inside the tick: with six topics long at 21:30 on
     2026-11-27, the tick logged nothing from 21:31 to 22:07 (no alarms, no dispatch, no starts)."""
     now = now or time.time()
-    if r["alive"] and r["status"] == "busy":
+    if working(r):
         return "BUSY: %s is working" % name
     why = worker_wait(transcript(r["sessionId"]))
     if why:
