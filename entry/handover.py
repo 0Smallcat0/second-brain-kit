@@ -530,6 +530,95 @@ def last_refusal(path, chunk=1 << 18):
     return ""
 
 
+def last_limit(path, chunk=1 << 18):
+    """(reset time in epoch seconds or 0, record id) when the conversation's last assistant record is the plan
+    limit's refusal ("You've hit your 5-hour limit ..."), else None."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - chunk))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError):
+        return None
+    for line in reversed(lines):
+        if '"assistant"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if rec.get("type") != "assistant" or rec.get("isSidechain"):
+            continue
+        text = " ".join(c.get("text", "") for c in (rec.get("message") or {}).get("content") or []
+                        if isinstance(c, dict))
+        if not (rec.get("isApiErrorMessage") and rec.get("error") == "rate_limit"
+                and (rec.get("apiError") == "usage_limit_reached" or text.startswith("You've hit your"))):
+            return None
+        try:
+            resets = float((rec.get("quotaLimits") or {}).get("resetsAt") or 0)
+        except (TypeError, ValueError, AttributeError):
+            resets = 0.0
+        return resets, rec.get("uuid") or rec.get("timestamp") or ""
+    return None
+
+
+LIMITED = "limit_moved.json"
+
+
+def limited(now=None):
+    """A conversation refused for its account's plan limit stands still until the reset, in the middle of its
+    work, although another account has room. Move it there (stop + resume) and tell it to carry on; when there
+    is nowhere to go, tell it once the limit has reset. Each refusal is acted on once."""
+    now = now or time.time()
+    f = send.home() / "state" / LIMITED
+    try:
+        done = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        done = {}
+    out = []
+    rows = session.rows_all()
+    for r in rows:
+        if not r["alive"] or (r.get("kind") and r["kind"] != "background") or working(r):
+            continue
+        src = transcript(r["sessionId"])
+        hit = last_limit(src) if src else None
+        if not hit:
+            continue
+        resets, uid = hit
+        name, acct = r["name"], r.get("account", "")
+        if done.get(name) == uid:
+            continue
+        over = bool(resets) and now >= resets
+        if not over:
+            session.mark_spent(session.account_dir(acct), resets or now + 3600)
+        want = session.account_for(name)
+        if want is None or (want == acct and not over):
+            continue  # nowhere to go yet: looked at again next tick
+        msg = ("Your last turn was cut off by the plan limit of the account you ran on; %s. Carry on from where "
+               "you stopped (first check what the cut-off step already did)."
+               % ("that limit has reset" if want == acct else "you now run on another account"))
+        if session.dry():
+            out.append("%s: %s (dry run)" % (name, "told to carry on" if want == acct else
+                                             "moved to " + session.acct_label(want)))
+            continue
+        done[name] = uid
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(done, indent=1), encoding="utf-8")
+        if want == acct:
+            ok = session.push(name, msg, rows)
+        else:
+            ok = session.stop(name, [r])
+            if ok:
+                session.forget_start(name)  # it may have started less than open_recent_sec ago
+                ok = session.open_session(name, msg, replace_ok=True) == 0
+        if not ok:
+            send.deliver(name, msg, "ALARM")  # an unticked inbox line makes the tick start the topic again
+        out.append("%s: %s%s" % (name, "told to carry on" if want == acct else
+                                 "plan limit hit, moved to " + session.acct_label(want),
+                                 "" if ok else " FAILED, left in its inbox"))
+    return "; ".join(out)
+
+
 def refused(now=None):
     """Return the status and whether a refusal renewal took this tick's replacement slot."""
     if int(session.cfg().get("handover_per_tick", 1)) <= 0:

@@ -224,26 +224,41 @@ def workers_file():
     return send.home() / "state" / "workers.json"
 
 
+def _epoch(iso):
+    try:
+        return datetime.datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return 0.0
+
+
+def _pct(window):
+    """Percent used of one window of the usage answer, or None; 0 once its reset time has passed (an answer
+    kept from before the reset)."""
+    if not isinstance(window, dict) or window.get("utilization") is None:
+        return None
+    return 0.0 if 0 < _epoch(window.get("resets_at")) <= time.time() else float(window["utilization"])
+
+
 def _used(data, now):
-    pct = float(data["seven_day"]["utilization"])
-    five = data.get("five_hour") if now else None
-    if isinstance(five, dict) and five.get("utilization") is not None:
-        pct = max(pct, float(five["utilization"]))  # a Pro account's 5-hour window runs out long before its week
-    return pct
+    pct = _pct(data["seven_day"])
+    five = _pct(data.get("five_hour")) if now else None
+    return pct if five is None else max(pct, five)  # a Pro account's 5-hour window runs out long before its week
 
 
-def plan_used(cfg_dir, now=False):
-    """Percent of the 7-day plan limit used by the account logged in at config folder CFG_DIR, or None when
-    it cannot be read (no network, an API key login). now=True: the higher of that and the 5-hour window
-    (for a one-off run that needs room now). Same endpoint and cache files (180 s) as usage_warn."""
+def usage_data(cfg_dir):
+    """The usage answer of the account logged in at config folder CFG_DIR, or None. Same endpoint and cache
+    files (180 s) as usage_warn. A read that fails gives the last good answer up to 6 h old: the endpoint answers
+    429 when asked often and 401 once the account's token ran out, and "unknown" counts as room."""
     import hashlib
     import urllib.request
     d = Path(cfg_dir)
     cache = send.home() / "state" / ("usage_" + hashlib.md5(str(d).encode("utf-8")).hexdigest()[:8] + ".json")
+    old, age = None, 0
     try:
         c = json.loads(cache.read_text(encoding="utf-8"))
-        if time.time() - c.get("t", 0) < 180:
-            return _used(c["data"], now)
+        old, age = c["data"], time.time() - c.get("t", 0)
+        if age < 180:
+            return old
     except Exception:
         pass
     if dry():
@@ -253,31 +268,89 @@ def plan_used(cfg_dir, now=False):
         req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
             "Authorization": "Bearer " + tok, "anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-code"})
         data = json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
+        data["seven_day"]["utilization"]
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps({"t": time.time(), "data": data}), encoding="utf-8")
-        return _used(data, now)
+        return data
+    except Exception:
+        return old if age < 6 * 3600 else None
+
+
+def plan_used(cfg_dir, now=False):
+    """Percent of the 7-day plan limit used by the account logged in at config folder CFG_DIR, or None when
+    it cannot be read (no network, an API key login). now=True: the higher of that and the 5-hour window
+    (for a run that needs room now)."""
+    try:
+        return _used(usage_data(cfg_dir), now)
     except Exception:
         return None
 
 
+def week_reset(cfg_dir):
+    """When that account's week resets next (epoch seconds), or infinity when unknown."""
+    try:
+        at = _epoch(usage_data(cfg_dir)["seven_day"]["resets_at"])
+    except Exception:
+        at = 0.0
+    return at if at > time.time() else float("inf")
+
+
+def _spent_file():
+    return send.home() / "state" / "account_spent.json"
+
+
+def _spent_all():
+    try:
+        d = json.loads(_spent_file().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def spent(cfg_dir):
+    """A conversation on this account was refused for its plan limit and the limit has not reset yet."""
+    try:
+        return float(_spent_all().get(str(Path(cfg_dir)), 0)) > time.time()
+    except (TypeError, ValueError):
+        return False
+
+
+def mark_spent(cfg_dir, until):
+    """Start nothing on this account before UNTIL (epoch), whatever the cached reading still shows."""
+    d = _spent_all()
+    d[str(Path(cfg_dir))] = until
+    _spent_file().parent.mkdir(parents=True, exist_ok=True)
+    _spent_file().write_text(json.dumps(d, indent=1), encoding="utf-8")
+
+
 def worker_account(w):
     """Config folder a claude worker runs in: the first of config worker.config_dir (one folder or a list,
-    in the order the user wants them spent) that is logged in and under worker.max_used percent (default 95)
-    of its weekly limit and of its 5-hour window; None = this account, which is spent last. Usage that cannot
-    be read counts as room."""
+    in the order the user wants them spent; "order": "reset" = the one whose week resets first) that is logged
+    in and under worker.max_used percent (default 95) of its weekly limit and of its 5-hour window; None = this
+    account, which is spent last. Usage that cannot be read counts as room."""
     dirs = w.get("config_dir")
     dirs = [dirs] if isinstance(dirs, str) else dirs if isinstance(dirs, list) else []
     try:
         cap = float(w.get("max_used", 95))
     except Exception:
         cap = 95.0
-    for d in dirs:
-        if not isinstance(d, str) or not d.strip() or not (Path(d) / ".credentials.json").exists():
-            continue
+    return pick_account([d for d in dirs if isinstance(d, str) and d.strip()
+                         and (Path(d) / ".credentials.json").exists()], cap, w.get("order"))
+
+
+def pick_account(dirs, cap, order=None):
+    """Of the config folders DIRS, the one to use now, or None: under CAP percent of both the week and the
+    5-hour window and not just refused for its limit. The first listed one; ORDER "reset": the one whose week
+    resets first, because what is left of a week at its reset is lost (a fixed order left the second account
+    at 22 percent a day and a half before its reset, 12-10)."""
+    room = []
+    for i, d in enumerate(dirs):
         pct = plan_used(d, now=True)
-        if pct is None or pct < cap:
-            return d
-    return None
+        if (pct is None or pct < cap) and not spent(d):
+            if order != "reset":
+                return d
+            room.append((week_reset(d), i, d))
+    return min(room)[2] if room else None
 
 
 def worker(name, row_id, text, now=None):
@@ -598,9 +671,10 @@ def home_only(name):
 
 
 def account_for(name):
-    """The account a start or resume of NAME uses now: the first other account under max_used (default 90)
-    percent of its week, else home; None = wait (home is past "home_max_used": its rest is kept for the names
-    in "home"; last week main reached 99% on Sunday evening and the entry, on main, would have stopped too)."""
+    """The account a start or resume of NAME uses now: another account under max_used (default 90) percent of
+    its week and 5-hour window (the first listed; "order": "reset" = the one whose week resets first), else
+    home; None = wait (home is past "home_max_used": its rest is kept for the names in "home"; last week main
+    reached 99% on Sunday evening and the entry, on main, would have stopped too)."""
     if home_only(name):
         return ""
     sa = _sa()
@@ -608,10 +682,9 @@ def account_for(name):
         cap = float(sa.get("max_used", 90))
     except (TypeError, ValueError):
         cap = 90.0
-    for d in accounts()[1:]:
-        pct = plan_used(d)
-        if pct is None or pct < cap:
-            return d
+    d = pick_account(accounts()[1:], cap, sa.get("order"))
+    if d:
+        return d
     try:
         keep = float(sa["home_max_used"]) if len(accounts()) > 1 and sa.get("home_max_used") is not None else None
     except (TypeError, ValueError):
@@ -1148,6 +1221,14 @@ def _mark_started(name):
         f = _started_file(name)
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(str(time.time()), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def forget_start(name):
+    """NAME was just stopped on purpose: its next start is not the duplicate _recent_start guards against."""
+    try:
+        _started_file(name).unlink()
     except OSError:
         pass
 

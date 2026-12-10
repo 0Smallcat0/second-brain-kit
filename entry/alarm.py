@@ -797,6 +797,9 @@ def tick(now, words_clock=None):
         print("report: %d line(s) sent to the entry" % told.count("\n- "))
     if session.cfg().get("routing") == "live" or (send.home() / "state" / "handover_due.json").exists():
         import handover  # also flags running sessions above the hand-over size (no prompt needed)
+        moved = handover.limited(now.timestamp())  # stopped mid-work by an account's plan limit
+        if moved:
+            print("limit: " + moved)
         dead, attempted = handover.refused(now.timestamp())
         if dead:
             print("refused: " + dead)

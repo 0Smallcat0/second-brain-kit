@@ -1839,6 +1839,95 @@ def slim_tests(tmp):
           and 'if to == "slim"' in asrc and "slim.daily(now)" in asrc, "")
 
 
+def account_limit_test(tmp):
+    """Which of several accounts a session starts on ("order": "reset", the 5-hour window, a failed usage read),
+    and handover.limited(): a conversation cut off by its account's plan limit moves to one with room."""
+    home = tmp / "limithome"
+    (home / "state").mkdir(parents=True)
+    (home / "config.json").write_text(json.dumps({"session_account": {"max_used": 95, "order": "reset"}}), encoding="utf-8")
+    code = r'''
+import sys, json, time, hashlib, datetime
+from pathlib import Path
+sys.path.insert(0, %(kit)r)
+import handover, session, send
+tmp = Path(%(tmp)r)
+a, b = str(tmp / "acctA"), str(tmp / "acctB")
+def iso(hours):
+    return datetime.datetime.fromtimestamp(time.time() + hours * 3600, datetime.timezone.utc).isoformat()
+def usage(d, week, five, week_in, five_in=3, age=0):
+    f = send.home() / "state" / ("usage_" + hashlib.md5(str(Path(d)).encode()).hexdigest()[:8] + ".json")
+    f.write_text(json.dumps({"t": time.time() - age, "data": {"seven_day": {"utilization": week, "resets_at": iso(week_in)},
+                 "five_hour": {"utilization": five, "resets_at": iso(five_in)}}}), encoding="utf-8")
+res = {}
+usage(a, 70, 10, 100); usage(b, 20, 10, 30)
+res["listed"] = session.pick_account([a, b], 95) == a
+res["reset"] = session.pick_account([a, b], 95, "reset") == b
+usage(b, 20, 96, 30)
+res["five"] = session.pick_account([a, b], 95, "reset") == a
+usage(b, 20, 100, 30, five_in=-1)
+res["five_over"] = session.pick_account([a, b], 95, "reset") == b
+usage(b, 96, 0, 30, age=3600); session.dry = lambda: False  # no credentials there: the read fails, no network
+usage(a, 70, 10, 100)
+res["stale"] = session.plan_used(b) == 96.0
+usage(a, 70, 10, 100); usage(b, 20, 10, 30)
+session.mark_spent(b, time.time() + 3600)
+res["spent"] = session.pick_account([a, b], 95, "reset") == a
+(send.home() / "state" / "account_spent.json").unlink()
+
+def rec(uid, text, resets, api="usage_limit_reached"):
+    return {"type": "assistant", "uuid": uid, "isApiErrorMessage": True, "error": "rate_limit", "apiError": api,
+            "quotaLimits": {"resetsAt": resets, "rateLimitType": "five_hour"},
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+ok = {"type": "assistant", "uuid": "ok", "message": {"role": "assistant", "content": [{"type": "text", "text": "done"}]}}
+def jl(name, records):
+    p = tmp / (name + ".jsonl")
+    p.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    return p
+later = time.time() + 7200
+paths = {"cut": jl("cut", [ok, rec("u1", "You've hit your 5-hour limit · resets 5pm", later)]),
+         "answered": jl("answered", [rec("u2", "You've hit your 5-hour limit", later), ok]),
+         "throttled": jl("throttled", [ok, rec("u3", "API Error: Request rejected (429)", later, api=None)])}
+session.accounts = lambda: ["", a, b]
+rows = [dict(name=n, sessionId=n, id=n, alive=True, status="idle", kind="background", account=b) for n in paths]
+session.rows_all = lambda: rows
+handover.transcript = lambda sid: paths.get(sid)
+calls = []
+session.stop = lambda n, r=None, **k: calls.append(("stop", n)) or True
+session.open_session = lambda n, first="", **k: calls.append(("open", n, session.account_for(n))) or 0
+session.push = lambda n, text, r=None: calls.append(("push", n)) or True
+first = handover.limited()
+res["moved"] = calls == [("stop", "cut"), ("open", "cut", a)] and "moved to acctA" in first
+del calls[:]
+res["once"] = handover.limited() == "" and calls == []
+(send.home() / "state" / "account_spent.json").unlink()
+paths["cut"] = jl("cut", [rec("u4", "You've hit your 5-hour limit", time.time() - 60)])
+session.account_for = lambda n: b
+res["after_reset"] = "told to carry on" in handover.limited() and calls == [("push", "cut")]
+del calls[:]
+paths["cut"] = jl("cut", [rec("u5", "You've hit your 5-hour limit", later)])
+session.account_for = lambda n: None
+res["nowhere"] = handover.limited() == "" and calls == []
+print(json.dumps(res))
+''' % {"kit": str(KIT / "entry"), "tmp": str(tmp)}
+    rc, out, err = run(["-c", code], env={"SBK_HOME": str(home), "SBK_SESSION_DRYRUN": "1"})
+    try:
+        res = json.loads(out.strip().splitlines()[-1])
+    except Exception:
+        res = {}
+    for key, what in (("listed", "without an order the first listed account with room is used"),
+                      ("reset", "order reset: the account whose week resets first is used"),
+                      ("five", "an account whose 5-hour window is full is passed over"),
+                      ("five_over", "a full window whose reset time has passed counts as empty"),
+                      ("stale", "a failed usage read keeps the last good answer instead of reading as room"),
+                      ("spent", "an account that just refused for its limit gets no new start"),
+                      ("moved", "a session cut off by the plan limit is stopped and resumed on the other account; "
+                                "an answered one and a passing 429 are left alone"),
+                      ("once", "each refusal is acted on once"),
+                      ("after_reset", "nowhere else to go and the limit has reset: the session is told to carry on"),
+                      ("nowhere", "no account with room: nothing is stopped")):
+        check("accounts: " + what, res.get(key) is True, out + err)
+
+
 def refusal_tests(tmp):
     """entry/handover.py refused(): a session whose last reply the API refused for a reason that repeats on every
     later turn (reasoning_extraction) is renewed by the alarm tick; any other last reply leaves it alone."""
@@ -2085,6 +2174,7 @@ def main():
         window_close_tests()
         config_bom_test(tmp)
         session_retire_accounts_test(tmp)
+        account_limit_test(tmp)
         session_stop_failure_test(tmp)
         owner_words_backlog_test(tmp)
         owner_words_checkpoint_test(tmp)
