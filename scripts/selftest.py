@@ -1888,6 +1888,13 @@ paths = {"cut": jl("cut", [ok, rec("u1", "You've hit your 5-hour limit · resets
          "answered": jl("answered", [rec("u2", "You've hit your 5-hour limit", later), ok]),
          "throttled": jl("throttled", [ok, rec("u3", "API Error: Request rejected (429)", later, api=None)])}
 session.accounts = lambda: ["", a, b]
+def trust_file(d, folder):
+    Path(d).mkdir(exist_ok=True)
+    (Path(d) / ".claude.json").write_text(json.dumps({"projects": {str(folder).replace("\\", "/"): {"hasTrustDialogAccepted": True}}}), encoding="utf-8")
+trust_file(a, send.home().resolve()); trust_file(b, tmp / "elsewhere")
+res["untrusted"] = session.account_for("topic") == a
+trust_file(b, send.home().resolve().parent)
+res["trusted_parent"] = session.account_for("topic") == b
 rows = [dict(name=n, sessionId=n, id=n, alive=True, status="idle", kind="background", account=b) for n in paths]
 session.rows_all = lambda: rows
 handover.transcript = lambda sid: paths.get(sid)
@@ -1920,6 +1927,9 @@ print(json.dumps(res))
                       ("five_over", "a full window whose reset time has passed counts as empty"),
                       ("stale", "a failed usage read keeps the last good answer instead of reading as room"),
                       ("spent", "an account that just refused for its limit gets no new start"),
+                      ("untrusted", "an account that has not trusted this home folder gets no session (its start "
+                                    "would be refused)"),
+                      ("trusted_parent", "trust given to a parent folder counts"),
                       ("moved", "a session cut off by the plan limit is stopped and resumed on the other account; "
                                 "an answered one and a passing 429 are left alone"),
                       ("once", "each refusal is acted on once"),
@@ -3417,7 +3427,8 @@ def main():
         check("accounts: Chrome on by default at home -> a topic started on the other account gets --chrome; the entry "
               "at home does not need it", len(lines) == 2 and "--chrome" in lines[0] and "[account poolcc]" in lines[0]
               and "--chrome" not in lines[1], out + err)
-        (ccp / ".claude.json").write_text(json.dumps({"claudeInChromeDefaultEnabled": True}), encoding="utf-8")
+        (ccp / ".claude.json").write_text(json.dumps({"claudeInChromeDefaultEnabled": True, "projects": {
+            Path(hw).resolve().anchor.replace("\\", "/"): {"hasTrustDialogAccepted": True}}}), encoding="utf-8")
         rc, out, err = run(["-c", imp + "print(session.open_session('study'))"], env=envr)
         check("accounts: the other account has Chrome on itself -> no extra flag", "on poolcc" in out and "--chrome" not in out,
               out + err)

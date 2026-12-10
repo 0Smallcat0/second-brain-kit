@@ -670,6 +670,25 @@ def home_only(name):
     return any(isinstance(p, str) and fnmatch.fnmatchcase(name, p) for p in h)
 
 
+def trusted(acct):
+    """False when account ACCT's own .claude.json trusts neither this home folder nor the notes folder (or a parent
+    of them): Claude Code refuses to start a background session there ("Added folder not trusted", 12-10: every
+    start on a newly listed account failed), and giving that trust is the user's yes (`session.py trust`, or the
+    prompt `claude` shows in the folder). A file that cannot be read counts as trusted: the start then says why."""
+    try:
+        projects = json.loads(_global_cfg_path(acct).read_text(encoding="utf-8")).get("projects") or {}
+        ok = [_norm(k).replace("\\", "/").rstrip("/") for k, v in projects.items()
+              if isinstance(v, dict) and v.get("hasTrustDialogAccepted")]
+    except Exception:
+        return True
+    for need in (send.home(), cfg().get("vault")):
+        if need:
+            n = _norm(need).replace("\\", "/").rstrip("/")
+            if not any(n == t or n.startswith(t + "/") for t in ok):
+                return False
+    return True
+
+
 def account_for(name):
     """The account a start or resume of NAME uses now: another account under max_used (default 90) percent of
     its week and 5-hour window (the first listed; "order": "reset" = the one whose week resets first), else
@@ -682,7 +701,7 @@ def account_for(name):
         cap = float(sa.get("max_used", 90))
     except (TypeError, ValueError):
         cap = 90.0
-    d = pick_account(accounts()[1:], cap, sa.get("order"))
+    d = pick_account([a for a in accounts()[1:] if trusted(a)], cap, sa.get("order"))
     if d:
         return d
     try:
