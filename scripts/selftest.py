@@ -88,6 +88,21 @@ def handover_output_paths(tmp):
           stdout + err + str(rows))
 
 
+def handover_stopped_tasks(tmp):
+    """A stopped task sends no task notification; it must not count as running. A running one still does."""
+    started = [{"type": "user", "toolUseResult": {"backgroundTaskId": tid}, "message": {"content": []}}
+               for tid in ("stopped1", "gone2", "running3", "refused4")]
+    answers = [{"message": "Successfully stopped task: stopped1 (python watch.py)", "task_id": "stopped1"},
+               "Error: No task found with ID: gone2",
+               "Error: Permission to use TaskStop has been denied: refused4"]
+    source, out = tmp / "stopped.jsonl", tmp / "stopped.md"
+    jl(source, started + [{"type": "user", "toolUseResult": a, "message": {"content": []}} for a in answers])
+    rc, stdout, err = run([KIT / "entry" / "handover.py", "words", source, out])
+    left = [line.split()[1] for line in out.read_text(encoding="utf-8").splitlines() if ", output: " in line]
+    check("handover: a task the conversation stopped no longer counts as running",
+          rc == 0 and left == ["running3", "refused4"], stdout + err + str(left))
+
+
 def inbox_done_pages(tmp):
     home = tmp / "paged-inbox"
     home.mkdir()
@@ -2052,6 +2067,7 @@ def main():
     try:
         git_clean_preview_test(home)
         handover_output_paths(tmp)
+        handover_stopped_tasks(tmp)
         inbox_done_pages(tmp)
         window_close_tests()
         config_bom_test(tmp)

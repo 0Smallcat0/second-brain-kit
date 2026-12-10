@@ -145,11 +145,14 @@ FINISHED = re.compile(r"<task-id>([\w-]+)</task-id>.*?<status>(completed|failed|
 # In JSON text a Windows separator is doubled. A single escape (e.g. a newline)
 # or the closing quote ends the field, while spaces belong to the path.
 OUTFILE = re.compile(r'(?:output_file: |Output is being written to: )(?:\\")?((?:[^"\\]|\\\\)+?\.output)(?!/|\\\\)')
+# A task the conversation stops itself sends no task notification: the answer of that call is the only trace
+# that it ended. "No task found" is the answer for one that is already gone.
+STOPPED = re.compile(r"(?:Successfully stopped task: |Error: No task found with ID: )([\w-]+)")
 
 
 def running_work(path):
-    """Background work the conversation started and has not heard back from: an Agent run in the
-    background, a command moved to the background, a workflow. [(id, output file or "", start time)].
+    """Background work the conversation started, has not heard back from and has not stopped: an Agent run
+    in the background, a command moved to the background, a workflow. [(id, output file or "", start time)].
     A conversation replaced while these run loses their results (one topic 11-26, three times)."""
     started, done = {}, set()
     try:
@@ -167,6 +170,10 @@ def running_work(path):
             except ValueError:
                 continue
             r = rec.get("toolUseResult")
+            said = r.get("message") if isinstance(r, dict) else r
+            m = STOPPED.match(said) if isinstance(said, str) else None
+            if m:
+                done.add(m.group(1))
             if not isinstance(r, dict):
                 continue
             tid = r.get("backgroundTaskId") or (r.get("agentId") if r.get("isAsync") else None)
