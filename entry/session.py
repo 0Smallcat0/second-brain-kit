@@ -224,6 +224,30 @@ def workers_file():
     return send.home() / "state" / "workers.json"
 
 
+def worker_done(log):
+    """Has that worker finished? A `claude -p` run ends its stream-json log with a record of type "result".
+    One written while a background task still runs is not the end (the run goes on when the task reports
+    back), so the result must be the last record and the last list of background tasks must be empty. The PID
+    alone cannot tell: a process that lingers after finishing, or a later program given the same number,
+    reads as alive, and the next day's run of the row was skipped for it."""
+    last, background = "", ""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.strip():
+                    last = line
+                    if '"background_tasks_changed"' in line:
+                        background = line
+        if json.loads(last).get("type") != "result":
+            return False
+    except (OSError, TypeError, ValueError, AttributeError):
+        return False
+    try:
+        return not (background and json.loads(background).get("tasks"))
+    except (ValueError, AttributeError):
+        return True
+
+
 def _epoch(iso):
     try:
         return datetime.datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
@@ -375,7 +399,7 @@ def worker(name, row_id, text, now=None, once=False):
     except Exception:
         st = {}
     old = st.get(row_id) or {}
-    if pid_alive(old.get("pid")):
+    if pid_alive(old.get("pid")) and not worker_done(old.get("log")):
         return "skipped (the worker this alarm started at %s is still running)" % old.get("started")
     ok, _why, wst = wake_ok("worker:" + row_id, c, now, once)
     if not ok:

@@ -4335,6 +4335,26 @@ with patch.object(session, "push", side_effect=[False, True]) as push:
         (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0}}), encoding="utf-8")
         rc, out, err = run([AL, "--fire", "A05"], env=envw)
         check("worker row: not started twice while the last one is still running", "still running" in out, out + err)
+        # the PID alone cannot tell: a lingering process, or a later program given the same number, reads as alive
+        done_log = hw / "logs" / "worker-A05-done.log"
+        done_log.parent.mkdir(parents=True, exist_ok=True)
+        done_log.write_text('{"type":"assistant","message":{"content":"the word result alone ends nothing"}}\n'
+                            '{"duration_ms":5,"type":"result","subtype":"success","result":"done"}\n', encoding="utf-8")
+        wst = json.loads((hw / "state" / "workers.json").read_text(encoding="utf-8"))
+        wst["A05"].update({"pid": os.getpid(), "log": str(done_log)})
+        (hw / "state" / "workers.json").write_text(json.dumps(wst), encoding="utf-8")
+        rc, out, err = run([AL, "--fire", "A05"], env=envw)
+        check("worker row: a last run that wrote its result does not block the next, even with its PID still alive",
+              "worker started for study" in out and "still running" not in out, out + err)
+        # a result written while a background task still runs is not the end of that run
+        done_log.write_text('{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1"}]}\n'
+                            '{"type":"result","subtype":"success","result":"waiting for it"}\n', encoding="utf-8")
+        wst = json.loads((hw / "state" / "workers.json").read_text(encoding="utf-8"))
+        wst["A05"].update({"pid": os.getpid(), "log": str(done_log)})
+        (hw / "state" / "workers.json").write_text(json.dumps(wst), encoding="utf-8")
+        rc, out, err = run([AL, "--fire", "A05"], env=envw)
+        check("worker row: a result with a background task still running does not count as finished",
+              "still running" in out, out + err)
         (hw / "config.json").write_text(json.dumps({"routing": "live", "wake_limits": {"per_day": 9, "min_gap_min": 0},
                                                     "worker": {"config_dir": [str(tmp / "second"), str(tmp / "third"), str(tmp / "nologin")]}}), encoding="utf-8")
         usage_cache(tmp / "third", 99)
