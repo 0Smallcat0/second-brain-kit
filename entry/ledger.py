@@ -260,7 +260,8 @@ def goal_refusal(text):
             src.write(text.encode("utf-8", errors="replace"))
             src.seek(0)
             r = subprocess.run([sys.executable, "-X", "utf8", str(p)], stdin=src, stdout=out,
-                               stderr=subprocess.DEVNULL, env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=30)
+                               stderr=subprocess.DEVNULL, env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=30,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             if r.returncode:
                 return ""
             out.seek(0)

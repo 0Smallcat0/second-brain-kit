@@ -706,6 +706,7 @@ def rows_all():
             try:
                 raws.append((acct, subprocess.run([exe(), "agents", "--json", "--all"], capture_output=True, text=True,
                                                   encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL,
+                                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                                   env=account_env(child_env(), acct)).stdout))
             except Exception:
                 pass
@@ -888,7 +889,8 @@ def check():
         return "inbox", "no claude command here (the desktop app alone cannot start background sessions)"
     try:
         v = subprocess.run([exe(), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=60, stdin=subprocess.DEVNULL).stdout
+                           timeout=60, stdin=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     except Exception as e:
         return "inbox", "claude --version failed: %r" % (e,)
     if not version_ok(v):
@@ -897,7 +899,8 @@ def check():
         # utf-8 always: session names in the user's language made the system code page fail here, and a check
         # run without -X utf8 (a session does that) then switched a working computer to "inbox"
         r = subprocess.run([exe(), "agents", "--json", "--all"], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=60, stdin=subprocess.DEVNULL)
+                           errors="replace", timeout=60, stdin=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         json.loads(r.stdout)
     except Exception:
         return "inbox", "claude agents --json --all did not answer (agent view unavailable here)"
@@ -927,7 +930,8 @@ def start_line():
         return ""
     try:
         r = subprocess.run([sys.executable, "-X", "utf8", str(p)], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=30, stdin=subprocess.DEVNULL)
+                           errors="replace", timeout=30, stdin=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except Exception:
         return ""
     lines = (r.stdout or "").strip().splitlines()

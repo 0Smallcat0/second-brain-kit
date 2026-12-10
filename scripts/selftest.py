@@ -1058,6 +1058,19 @@ def v8_tests(tmp, cfg):
               lg.exists() and "M01" in lg.read_text(encoding="utf-8"), lg.exists())
     else:
         print("SKIP v8 item 6: the pythonw.exe tick runs on Windows only")
+    # a process under pythonw.exe has no console, so Windows opens a new window (which takes the focus) for
+    # every console program it starts without CREATE_NO_WINDOW. Read from the source: nothing is started.
+    import ast
+    bare = []
+    for src in sorted((KIT / "entry").glob("*.py")):
+        for n in ast.walk(ast.parse(src.read_text(encoding="utf-8-sig"))):
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and getattr(n.func.value, "id", "") == "subprocess"
+                    and n.func.attr in ("run", "Popen", "call", "check_call", "check_output")
+                    and not any(k.arg in (None, "creationflags") for k in n.keywords)):
+                bare.append("%s:%d" % (src.name, n.lineno))
+    check("v8 item 6: every program entry/ starts says creationflags (no window opens under pythonw.exe)",
+          not bare, bare)
     adv = (KIT / "docs" / "ADVANCED.md").read_text(encoding="utf-8")
     check("v8 item 6: A2's check waits for one real scheduled run (LastTaskResult 0, state/alarms.json time)",
           "LastTaskResult" in adv and "Get-ScheduledTaskInfo" in adv, "")
