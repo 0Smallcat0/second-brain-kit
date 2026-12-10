@@ -5,8 +5,9 @@ uses no Claude quota. Firing writes first: a tracker item (ledger.md) for `entry
 session's inbox (`maintenance`, a topic). With live routing (config.json `"routing": "live"`) the
 work then goes straight into the running session, or the session is started in the background;
 that uses quota, so it is capped by config.json `wake_limits` (per day, and minutes between two for
-one session). Over the cap the line waits in the inbox. `handover` replaces long background
-conversations with fresh ones (handover.py).
+one session). Over the cap the line waits in the inbox, except that a `[worker]` row set to run
+`once` still starts its worker. `handover` replaces long background conversations with fresh ones
+(handover.py).
 
 Computer off or asleep: nothing fires then. At the next tick a missed row fires once. A recurring row seen for the first time fires only if due in the last 10 minutes. A reminder over 20 minutes late is marked (late).
 

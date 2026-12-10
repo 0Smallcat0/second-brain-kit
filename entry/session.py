@@ -353,7 +353,7 @@ def pick_account(dirs, cap, order=None):
     return min(room)[2] if room else None
 
 
-def worker(name, row_id, text, now=None):
+def worker(name, row_id, text, now=None, once=False):
     """One-off worker for an alarm row whose text starts with [worker]: gathering that needs no judgement
     (read a mailbox, check a page, compare two files) is done by a fresh `claude -p` run on a cheap model
     instead of waking the topic's long conversation, which rereads its whole history at every wake. The
@@ -363,8 +363,9 @@ def worker(name, row_id, text, now=None):
     owns>", ...], "max_used": 95}: the first listed account with room takes the worker and this one comes
     last (worker_account); config_dir is not used for [chrome] rows (the extension belongs to the account
     signed in to it). It runs in <SBK_HOME>/workers, so the hooks do not take it for the topic session, with the topic's
-    tool list and permission mode. Counted in wake_limits like a wake. Returns a status line, or None when
-    the work has to go the normal way (the topic's inbox): no live routing, no claude, or over the limit."""
+    tool list and permission mode. Counted in wake_limits like a wake. ONCE (a row set to run one time) is
+    not held by the daily limit. Returns a status line, or None when the work has to go the normal way (the
+    topic's inbox): no live routing, no claude, or over the limit."""
     c = cfg()
     now = now or datetime.datetime.now().replace(second=0, microsecond=0)
     if (c.get("routing") != "live" or not exe()) and not dry():
@@ -376,7 +377,7 @@ def worker(name, row_id, text, now=None):
     old = st.get(row_id) or {}
     if pid_alive(old.get("pid")):
         return "skipped (the worker this alarm started at %s is still running)" % old.get("started")
-    ok, _why, wst = wake_ok("worker:" + row_id, c, now)
+    ok, _why, wst = wake_ok("worker:" + row_id, c, now, once)
     if not ok:
         return None
     w = c.get("worker") if isinstance(c.get("worker"), dict) else {}
@@ -1057,10 +1058,12 @@ def requested(name):
     return sum(1 for l in text.splitlines() if l.startswith("- [ ]") and not l.startswith("- [ ] ALARM"))
 
 
-def wake_ok(name, c, now):
+def wake_ok(name, c, now, once=False):
     """--scheduled only: per-day cap and minimum gap per session, both from config wake_limits. The limits are for
     scheduled work: a request from the entry waiting in the inbox is not held by them (four topics
-    waited for midnight at 23:32 on 2026-11-28 with the user's requests in their inboxes)."""
+    waited for midnight at 23:32 on 2026-11-28 with the user's requests in their inboxes). ONCE (the worker of a
+    one-time alarm row) passes the daily cap: the row names a moment, such as a form due that day, and held
+    until midnight it runs too late (12-10: the cap was reached at 17:3x with submit rows still to come)."""
     lim = c.get("wake_limits") if isinstance(c.get("wake_limits"), dict) else {}
     per_day = int(lim.get("per_day", 4))
     gap = datetime.timedelta(minutes=int(lim.get("min_gap_min", 120)))
@@ -1072,7 +1075,7 @@ def wake_ok(name, c, now):
         return True, "", st  # urgent: a limit must not hold it, and while it waits it keeps the last place
     if requested(name):
         return True, "", st
-    if st["count"] >= per_day:
+    if st["count"] >= per_day and not once:
         return False, "daily limit %d reached" % per_day, st
     last = st.get("last", {}).get(name)
     if last:

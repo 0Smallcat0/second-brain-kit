@@ -34,7 +34,8 @@ files).
 Cost: the tick itself reads local files and uses no Claude quota. Only starting or messaging a
 session does, so those are limited by config "wake_limits" {"per_day": N, "min_gap_min": M}: at most
 N per day in total and M minutes between two for the same session; over the limit the work simply
-waits in the inbox and a later tick (or the user opening the session) picks it up.
+waits in the inbox and a later tick (or the user opening the session) picks it up. A [worker] row set to
+run once is not held by the daily total: it names a moment, and the next day is too late.
 
 Report without being asked (live routing, the entry running): each tick also looks at the tracker.
 (a) An item a topic closed ("done") that the entry has not checked one tick later is sent to the entry.
@@ -208,7 +209,7 @@ def fire(row, late=False, now=None):
     if not (send.home() / "managers" / row["to"]).is_dir():
         return "no session folder: " + row["to"]
     if row["text"].lower().startswith("[worker]"):
-        res = session.worker(row["to"], row["id"], text, now)
+        res = session.worker(row["to"], row["id"], text, now, once=row["when"].lower().startswith("once"))
         if res:
             return res  # None: no live routing or over the limit, so it waits in the inbox like any alarm
     try:

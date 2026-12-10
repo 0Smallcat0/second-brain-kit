@@ -4320,6 +4320,15 @@ with patch.object(session, "push", side_effect=[False, True]) as push:
               "study-A06" in out and "--chrome" in out and out.count("on the account in") == 1, out + err)
         check("worker row: over the daily limit the work waits in the topic's inbox like any alarm",
               briefs == ["A05-20261123-0812.md", "A06-20261123-0812.md"] and "[alarm A07]" in inbox_w, str(briefs) + inbox_w + out + err)
+        # a one-off row names a moment (a form due that day): the daily limit does not push it to the next day
+        with open(hw / "alarms.md", "a", encoding="utf-8") as f:
+            f.write("| A09 | once 2026-11-23 08:15 | study | [worker] send the form before it closes today |\n"
+                    "| A10 | daily 08:15 | study | [worker] recurring, over the daily limit |\n")
+        rc, out, err = run([AL, "--tick", "--now", "2026-11-23T08:16"], env=envw)
+        inbox_w = (hw / "inbox" / "study.md").read_text(encoding="utf-8")
+        check("worker row: a one-off row starts its worker over the daily limit; a recurring one still waits in the inbox",
+              "A09: worker started for study" in out and "[alarm A09]" not in inbox_w
+              and "A10: worker started" not in out and "[alarm A10]" in inbox_w, out + err + inbox_w)
         wst = json.loads((hw / "state" / "workers.json").read_text(encoding="utf-8"))
         wst["A05"]["pid"] = os.getpid()
         (hw / "state" / "workers.json").write_text(json.dumps(wst), encoding="utf-8")
