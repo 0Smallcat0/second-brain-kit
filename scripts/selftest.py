@@ -4417,6 +4417,8 @@ with patch.object(session, "push", side_effect=[False, True]) as push:
               "worker started for study on the account in %s " % (tmp / "third") in out and "-p --name study-A05" in out and "--model haiku" in out
               and "check the course page" in b5 and "[worker]" not in b5.split("\n")[0].replace("[alarm A05]", "")
               and "task.md" in b5 and "deliver study" in b5 and "A05" not in inbox_w, out + err + b5[:300])
+        check("worker row: the brief tells the worker to wait in one long call and that a reviewer reads its section (evidence next to each claim)",
+              "one call of 60 seconds or more" in b5 and "reviewer reads this section" in b5 and '"done" alone is not evidence' in b5, b5[:600])
         sentw = (hw / "state" / "kit-sent.jsonl")
         sentw = sentw.read_text(encoding="utf-8") if sentw.exists() else ""
         check("worker row: the prompt that starts a worker is listed as typed by the kit (it does not end the asleep state)",
