@@ -1967,6 +1967,80 @@ print(json.dumps(res))
                       ("nowhere", "no account with room: nothing is stopped")):
         check("accounts: " + what, res.get(key) is True, out + err)
 
+def blocked_dialog_test(tmp):
+    """handover.blocked(): a background session stuck at a dialog ("claude agents": status waiting, state blocked,
+    waitingFor "dialog open") on another account than home is stopped and resumed on one with room, the account
+    counts as spent until its 5-hour reset; home's rows, other waits, young ones and a nowhere-to-go case are left."""
+    home = tmp / "blockedhome"
+    (home / "state").mkdir(parents=True)
+    (home / "config.json").write_text(json.dumps({"session_account": {"max_used": 95, "order": "reset"}}), encoding="utf-8")
+    code = r"""
+import sys, json, time, hashlib, datetime
+from pathlib import Path
+sys.path.insert(0, %(kit)r)
+import handover, session, send
+tmp = Path(%(tmp)r)
+a, b = str(tmp / "blkA"), str(tmp / "blkB")
+def iso(hours):
+    return datetime.datetime.fromtimestamp(time.time() + hours * 3600, datetime.timezone.utc).isoformat()
+def usage(d, week, five, week_in, five_in=3):
+    f = send.home() / "state" / ("usage_" + hashlib.md5(str(Path(d)).encode()).hexdigest()[:8] + ".json")
+    f.write_text(json.dumps({"t": time.time(), "data": {"seven_day": {"utilization": week, "resets_at": iso(week_in)},
+                 "five_hour": {"utilization": five, "resets_at": iso(five_in)}}}), encoding="utf-8")
+usage(a, 20, 100, 30, five_in=3); usage(b, 20, 10, 30)
+for d in (a, b):
+    Path(d).mkdir(exist_ok=True)
+    (Path(d) / ".claude.json").write_text(json.dumps({"projects": {str(send.home().resolve()).replace("\\", "/"):
+                                          {"hasTrustDialogAccepted": True}}}), encoding="utf-8")
+session.accounts = lambda: ["", a, b]
+session.dry = lambda: False
+calls = []
+session.stop = lambda n, r=None, **k: calls.append(("stop", n)) or True
+session.open_session = lambda n, first="", **k: calls.append(("open", n, session.account_for(n))) or 0
+session.forget_start = lambda n: None
+send.deliver = lambda *x, **k: calls.append(("deliver", x[0]))
+rowsf = tmp / "blocked_rows.json"
+import os
+os.environ["SBK_AGENTS_JSON"] = str(rowsf)
+def row(i, name, account, **kw):
+    r = {"id": i, "name": name, "cwd": str(send.home() / "managers" / name), "kind": "background", "status": "waiting",
+         "state": "blocked", "waitingFor": "dialog open", "pid": 4242, "sessionId": "s-" + i, "account": account}
+    r.update(kw)
+    return r
+rowsf.write_text(json.dumps([row("b1", "topic", a), row("h1", "homey", ""), row("w1", "busy", a, status="busy",
+                 state="working", waitingFor=None), row("p1", "perm", a, waitingFor="permission")]), encoding="utf-8")
+seenf = send.home() / "state" / "blocked_dialog.json"
+res = {}
+now = time.time()
+first = handover.blocked(now)
+res["first_look"] = first == "" and calls == [] and set(json.loads(seenf.read_text())) == {"b1"}
+seenf.write_text(json.dumps({"b1": now - 30}))
+res["young"] = handover.blocked(now) == "" and calls == [] and not session.spent(a)
+seenf.write_text(json.dumps({"b1": now - 300}))
+real_for = session.account_for
+session.account_for = lambda n: None
+res["nowhere"] = handover.blocked(now) == "" and calls == []
+session.account_for = real_for
+out = handover.blocked(now)
+res["moved"] = calls == [("stop", "topic"), ("open", "topic", b)] and "moved to blkB" in out
+res["spent"] = session.spent(a) and abs(session._spent_all()[str(Path(a))] - (now + 3 * 3600)) < 60
+res["seen_cleared"] = json.loads(seenf.read_text()) == {}
+print(json.dumps(res))
+""" % {"kit": str(KIT / "entry"), "tmp": str(tmp)}
+    rc, out, err = run(["-c", code], env={"SBK_HOME": str(home), "SBK_SESSION_DRYRUN": "1"})
+    try:
+        res = json.loads(out.strip().splitlines()[-1])
+    except Exception:
+        res = {}
+    for key, what in (("first_look", "a session first seen at a dialog is only noted, not moved"),
+                      ("young", "one seen at a dialog for less than blocked_dialog_min minutes is left alone"),
+                      ("nowhere", "no other account with room: nothing is stopped"),
+                      ("moved", "after that time it is stopped and resumed on the other account; a row on home, a "
+                                "busy one and another kind of wait are left alone"),
+                      ("spent", "the account it was stuck on counts as spent until its 5-hour reset"),
+                      ("seen_cleared", "the moved session is no longer tracked")):
+        check("blocked dialog: " + what, res.get(key) is True, out + err)
+
 
 def refusal_tests(tmp):
     """entry/handover.py refused(): a session whose last reply the API refused for a reason that repeats on every
@@ -2215,6 +2289,7 @@ def main():
         config_bom_test(tmp)
         session_retire_accounts_test(tmp)
         account_limit_test(tmp)
+        blocked_dialog_test(tmp)
         session_stop_failure_test(tmp)
         owner_words_backlog_test(tmp)
         owner_words_checkpoint_test(tmp)

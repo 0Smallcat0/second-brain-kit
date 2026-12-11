@@ -619,6 +619,62 @@ def limited(now=None):
     return "; ".join(out)
 
 
+BLOCKED = "blocked_dialog.json"
+
+
+def blocked(now=None):
+    """A background session on another account than home can sit at a dialog before its first turn (`claude agents`
+    says status waiting, state blocked, waitingFor "dialog open"; 12-11: three topics resumed on an account whose
+    5-hour window was full stood 25 minutes with their inbox untaken, and limited() missed them because no refusal
+    is in the transcript). Nobody answers a dialog in a background session: seen so for "blocked_dialog_min"
+    (default 2) minutes, the account counts as spent until its 5-hour reset (else "blocked_dialog_spent_min", default
+    60 minutes), the session is stopped and resumed on the account account_for gives, with a note to carry on."""
+    now = now or time.time()
+    need = float(session.cfg().get("blocked_dialog_min", 2)) * 60
+    f = send.home() / "state" / BLOCKED
+    try:
+        seen = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        seen = {}
+    rows = session.rows_all()
+    hit = [r for r in rows if r["alive"] and (not r.get("kind") or r["kind"] == "background") and r.get("account")
+           and r["status"] == "waiting" and r["state"] == "blocked" and r.get("waiting") == "dialog open"]
+    kept = {r["id"]: float(seen.get(r["id"], now)) for r in hit}
+    out = []
+    for r in hit:
+        if now - kept[r["id"]] < need:
+            continue  # may be a dialog that closes by itself: looked at again next tick
+        name, acct = r["name"], r["account"]
+        until = session.five_reset(acct) or now + float(session.cfg().get("blocked_dialog_spent_min", 60)) * 60
+        if not session.dry():
+            session.mark_spent(session.account_dir(acct), until)
+        want = session.account_for(name)
+        if want is None or want == acct:
+            continue  # nowhere to go yet: looked at again next tick
+        msg = ("You were stopped at a dialog before your first turn on the account you were resumed on (%s). You now "
+               "run on another account. Read your inbox and task.md and carry on as usual." % session.acct_label(acct))
+        if session.dry():
+            out.append("%s: blocked at a dialog on %s, moved to %s (dry run)" % (name, session.acct_label(acct),
+                                                                                  session.acct_label(want)))
+            continue
+        ok = session.stop(name, [r])
+        if ok:
+            session.forget_start(name)  # it may have started less than open_recent_sec ago
+            ok = session.open_session(name, msg, replace_ok=True) == 0
+        if not ok:
+            send.deliver(name, msg, "ALARM")  # an unticked inbox line makes the tick start the topic again
+        kept.pop(r["id"], None)
+        out.append("%s: blocked at a dialog on %s, moved to %s%s" % (
+            name, session.acct_label(acct), session.acct_label(want), "" if ok else " FAILED, left in its inbox"))
+    if not session.dry():
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(kept, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+    return "; ".join(out)
+
+
 def refused(now=None):
     """Return the status and whether a refusal renewal took this tick's replacement slot."""
     if int(session.cfg().get("handover_per_tick", 1)) <= 0:

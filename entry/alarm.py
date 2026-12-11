@@ -801,6 +801,9 @@ def tick(now, words_clock=None):
         moved = handover.limited(now.timestamp())  # stopped mid-work by an account's plan limit
         if moved:
             print("limit: " + moved)
+        unblocked = handover.blocked(now.timestamp())  # stuck at a dialog on another account (12-11)
+        if unblocked:
+            print("blocked: " + unblocked)
         dead, attempted = handover.refused(now.timestamp())
         if dead:
             print("refused: " + dead)

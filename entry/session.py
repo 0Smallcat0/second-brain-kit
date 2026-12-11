@@ -319,6 +319,15 @@ def week_reset(cfg_dir):
     return at if at > time.time() else float("inf")
 
 
+def five_reset(cfg_dir):
+    """When that account's 5-hour window resets next (epoch seconds), or 0 when unknown or already past."""
+    try:
+        at = _epoch(usage_data(cfg_dir)["five_hour"]["resets_at"])
+    except Exception:
+        at = 0.0
+    return at if at > time.time() else 0.0
+
+
 def _spent_file():
     return send.home() / "state" / "account_spent.json"
 
@@ -842,7 +851,7 @@ def rows_all():
             if _helper(r):
                 continue
             out.append({"name": _owner(r.get("cwd", "")) or r["name"], "title": r["name"], "id": r.get("id") or r.get("sessionId", "")[:8], "status": r.get("status", ""),
-                        "state": r.get("state", ""),
+                        "state": r.get("state", ""), "waiting": r.get("waitingFor") or "",
                         "alive": bool(r.get("pid")) and (r.get("id") or r.get("sessionId", "")[:8]) not in _STOPPED_IDS,
                         "kind": r.get("kind", ""), "startedAt": r.get("startedAt", 0), "sessionId": r.get("sessionId", ""),
                         "account": (r.get("account") or "") if acct is None else acct})
