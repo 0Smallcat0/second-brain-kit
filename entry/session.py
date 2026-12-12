@@ -996,6 +996,8 @@ def run_claude(args, cwd=None, timeout=300, name=None, account=""):
         print("dry run: claude" + (" (%s)" % exe() if cfg().get("claude_path") else "") + " " + " ".join(shown)
               + (" [account %s]" % acct_label(account) if account else ""))
         return 0, ""
+    if not exe():
+        return 127, "claude command not found (put it on PATH or run `check` to save claude_path)"
     r = subprocess.run([exe()] + args, cwd=str(cwd) if cwd else None, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=account_env(child_env(name), account))

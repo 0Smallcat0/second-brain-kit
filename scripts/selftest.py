@@ -890,6 +890,17 @@ def v8_tests(tmp, cfg):
         rc, out, err = run([H / "vault_snapshot.py"], {"cwd": str(v), "hook_event_name": "Stop"}, dict(env, SBK_MODE_VAULT_SNAPSHOT="off"))
         check("v8 item 13: mode off commits nothing", g("rev-list", "--count", "HEAD").stdout.strip() == after, err)
         g("checkout", "--", ".")
+        # J4 3: a file named like a secret in the notes folder stays out of the snapshot, the note beside it goes in
+        (v / ".env").write_text("TOKEN=x\n", encoding="utf-8")
+        (v / "id_rsa").write_text("key\n", encoding="utf-8")
+        nt.write_text(nt.read_text(encoding="utf-8") + "third\n", encoding="utf-8")
+        rc, out, err = run([H / "vault_snapshot.py"], {"cwd": str(v), "hook_event_name": "Stop"}, env)
+        tracked = g("ls-files").stdout.split()
+        check("vault_snapshot: .env and a private key in the notes folder are never committed (the changed note is)",
+              ".env" not in tracked and "id_rsa" not in tracked and g("rev-list", "--count", "HEAD").stdout.strip() == str(int(after) + 1),
+              (tracked, err))
+        (v / ".env").unlink()
+        (v / "id_rsa").unlink()
     check("v8 item 13: it never pushes, and AGENTS.md's 'Before you stop' names it",
           "push" not in re.sub(r"never pushes|no push|nothing is pushed", "", (H / "vault_snapshot.py").read_text(encoding="utf-8")).lower().split("def ")[1]
           and "`vault_snapshot`" in ag, "")
@@ -1658,6 +1669,18 @@ def main():
         rc, out, _ = rn([u0, tl("now", "PowerShell", look, 3)], look, name="PowerShell")
         check("report_notice: a read of the list that also prints LastWriteTime is not a write though the list changed "
               "meanwhile (12-03 pc: it stopped a turn)", rc == 0 and out.strip() == "", out)
+        import importlib.util as _iu
+        _sp = _iu.spec_from_file_location("rn_paths", str(H / "report_notice.py"))
+        _rn = _iu.module_from_spec(_sp)
+        sys.path.insert(0, str(H))
+        _sp.loader.exec_module(_rn)
+        _px = tmp / "posix-check.md"
+        _px.write_text("x\n", encoding="utf-8")
+        _got = [str(q) for _, q in _rn._paths(_px.as_posix()) if q]
+        check("report_notice: a path starting with / (macOS, Linux) is found like one starting with a drive letter (J4 1)",
+              _rn.DRIVE.search("send /home/a/form.pdf") is not None and _rn.DRIVE.search("12/3 前上傳") is None
+              and _rn.DRIVE.search("and/or") is None and _rn.DRIVE.search("C:/x/y") is not None
+              and len(_got) == 1, _got)
         saved = {"command": "cat > handover.py <<'EOF'\nP = 'owner-todo.md'\nopen('task.md', 'w').write(P)\nEOF\necho saved"}
         rc, out, _ = rn([u0, tl("now", "Bash", saved, 3)], saved)
         check("report_notice: a script text saved with cat <<'EOF' that names the list is not a write of it (12-02 pc)",

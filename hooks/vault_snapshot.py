@@ -5,11 +5,12 @@ not a rule Claude may forget).
 Runs when a reply ends and the session's folder is inside a vault (.sbk-vault) that is a git repository:
 `git add` of the files git reports as changed or new, then one commit "snapshot ...". Nothing is
 pushed. The vault's own pre-commit check (scripts/check_overwrite.py) still runs, so a commit that
-shrinks a note is refused and only logged. Files git ignores stay out.
+shrinks a note is refused and only logged. Files git ignores stay out, and so do files named like secrets (.env, private keys, credentials).
 
 Mode (see _common.mode): warn (default: commit quietly) | log (only write the log line) | off.
 """
 import os
+import re
 import subprocess
 import sys
 import time
@@ -19,6 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import find_vault, log, mode, read_input  # noqa: E402
 
 SKIP = (".sbk-setup-test/", "__pycache__/", ".sbk-vault")
+# Files that hold secrets by name are never snapshotted (a commit may later be pushed to a public remote).
+SECRET = re.compile(r"(?i)(^|/)(\.env(\..*)?|id_(rsa|ed25519|ecdsa|dsa)|credentials(\..*)?|secrets?(\..*)?|\.netrc)$"
+                    r"|\.(pem|key|p12|pfx|kdbx)$")
 
 
 def git(vault, *args, timeout=20):
@@ -39,7 +43,7 @@ def changed_files(vault):
         status, name = e[:2], e[3:]
         if "R" in status or "C" in status:
             i += 1  # the old name follows
-        if not any(s in name for s in SKIP):
+        if not any(s in name for s in SKIP) and not SECRET.search(name):
             files.append(name)
     return files
 

@@ -622,13 +622,13 @@ ASK_SEND = re.compile(r"(?<![已剛])寄(?!件)|傳送|傳給|傳出|貼(?:到|�
                       r"|(?<![前已I])(?<!AI )上傳(?!期限|截止)|(?i:\b(?:send|submit|paste|pay)\b)")
 HOLD = re.compile(r"先別|不打算|不用做任何事|不催")  # a row he put on hold is not passed on to send
 CHECKED = re.compile(r"查核\s*[:：]")
-DRIVE = re.compile(r"[A-Za-z]:[\\/]")
+DRIVE = re.compile(r"[A-Za-z]:[\\/]|(?<![\w/.:~-])/(?=[A-Za-z0-9_.~-])")  # a drive letter, or a POSIX absolute path (/home/x) on macOS/Linux
 PATH_END = re.compile(r"[；;、，,（(）)`\n]")
 SLACK = 60  # seconds a check record may be older than the file it checked (it is written right after reading it)
 
 
 def _paths(part):
-    """The local paths in a cell part: each runs from a drive letter to a separator; a path may hold spaces, so trailing
+    """The local paths in a cell part: each runs from a drive letter (or a leading / on macOS/Linux) to a separator; a path may hold spaces, so trailing
     words ("x.md 檔尾事實表") are cut back to the longest prefix that exists. [(path text, Path or None)]."""
     out = []
     starts = [m.start() for m in DRIVE.finditer(part)]
