@@ -10,6 +10,7 @@
 
 - **付費的 Claude 方案**（Pro、Max、Ultra、Team、Enterprise）或 Console 帳號，在 Claude 桌面版 App 的 **Code** 分頁或終端機裡用。免費方案和網頁聊天用不了。這套工具本身免費。
 - **Python 3**（免費）。沒裝的話，安裝過程中 Claude 會問你要不要幫你裝。
+- **Windows 要裝 Git for Windows**（免費）。安全檢查靠它的 `sh` 啟動；沒裝就不會啟動，什麼都不擋。`/sbk-status` 看得到它們有沒有跑過。
 
 ## 三步驟安裝
 

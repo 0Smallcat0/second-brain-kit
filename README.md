@@ -10,6 +10,7 @@ Claude remembers you in every new conversation: your notes, what is still open a
 
 - **Claude on a paid plan** (Pro, Max, Ultra, Team, Enterprise) or a Console account, in the Claude desktop app's **Code** tab or a terminal. The free plan and the web chat cannot run it. The kit itself is free.
 - **Python 3** (free). If it is missing, Claude offers to install it for you during setup.
+- **On Windows: Git for Windows** (free). The safety checks start through its `sh`; without it they stay off and nothing is blocked. `/sbk-status` shows whether they have run.
 
 ## Install in 3 steps
 
