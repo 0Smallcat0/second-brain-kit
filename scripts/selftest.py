@@ -4023,6 +4023,15 @@ def main():
             check("routing: check says inbox while SBK_HOME is inside a .claude folder, and why",
                   "routing: inbox" in out and "inside a .claude folder" in out, out + err)
 
+        # ---- experimental wake_session (dry run only: a real wake needs a session and quota) ----
+        wake = KIT / "experimental" / "wake_session.py"
+        rc, out, err = run([wake, "0123456789abcdef", "hello", "--dry-run"], env={"SBK_HOME": str(home)})
+        check("wake_session: --dry-run prints the resume command and log path, writes no log",
+              rc == 0 and "claude -p --resume 0123456789abcdef hello" in out and "wake-0123456789ab.log" in out
+              and not (home / "logs" / "wake-0123456789ab.log").exists(), out + err)
+        rc, out, err = run([wake, "0123456789abcdef"], env={"SBK_HOME": str(home)})
+        check("wake_session: a missing message exits non-zero with the usage text", rc != 0 and "SESSION_ID" in err, out + err)
+
         # ---- launcher wrapper ----
         sh = shutil.which("sh")
         if sh:

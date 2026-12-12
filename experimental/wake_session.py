@@ -4,7 +4,7 @@
     wake_session.py SESSION_ID "message" [--name NAME] [--dry-run]
 
 Runs `claude -p --resume SESSION_ID "message"` in the background and appends the reply to
-<SBK_HOME>/logs/wake-<SESSION_ID>.log. Not exercised by scripts/selftest.py (needs a real
+<SBK_HOME>/logs/wake-<SESSION_ID>.log. scripts/selftest.py covers only --dry-run and usage (a real run needs a real
 session and uses quota). It does not push text into a session that is open in a terminal.
 Prefer entry/send.py: the inbox works whether or not the session is running.
 """
