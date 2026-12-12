@@ -27,7 +27,7 @@ from _common import home, log, mode, read_input  # noqa: E402
 
 SKIP_EXE = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "explorer.exe",
             "claude.exe", "applicationframehost.exe", "searchhost.exe", "shellexperiencehost.exe",
-            "antigravity.exe"}  # another AI's workspace a session may start; closed by mistake 2026-12-01 08:49
+            "antigravity.exe", "vmpal.exe"}  # another AI's workspace a session may start; closed by mistake 2026-12-01 08:49. vmpal.exe: the PoE2-VM window, closed with a reply 8 times 2026-12-12
 CONSOLE = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow"}
 KEEP = "windows_keep.json"
 
