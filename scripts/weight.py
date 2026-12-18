@@ -162,14 +162,17 @@ def hooks(files):
             for g in groups if isinstance(groups, list) else []:
                 matcher = g.get("matcher") or ""
                 for h in g.get("hooks") or []:
-                    cmd = h.get("command") or ""
+                    cmd = " ".join([h.get("command") or ""] + [str(x) for x in (h.get("args") or [])]).strip()
                     key = (event, matcher, re.sub(r'"[^"]*[/\\]', '"', cmd))  # the same hook registered in two files counts once
                     if not cmd or key in seen:
                         continue
                     seen.add(key)
                     scripts.update(m for m in re.findall(r"([\w.-]+)\.(?:py|ps1|sh|js|cmd|bat)\b", cmd)
                                    if m not in ("run", "dispatch"))
-                    shell = (not matcher) or matcher == "*" or bool(re.search(matcher, "Bash"))
+                    try:
+                        shell = (not matcher) or matcher == "*" or bool(re.search(matcher, "Bash"))
+                    except re.error:
+                        shell = "Bash" in matcher
                     if event == "PreToolUse" and shell:
                         per["pre_shell"] += 1
                     elif event == "PostToolUse" and shell:
