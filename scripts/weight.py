@@ -78,7 +78,9 @@ def measure(label, files, task=None):
     for path, text in files:
         t = tokens(text)
         total += t
-        rows.append({"file": str(path), "tokens": t, "lines": text.count("\n") + 1})
+        fm = re.match(r"\A---\n.*?\n---\n", text, re.S)  # counted: whether a rules file's front matter is loaded is not documented
+        rows.append({"file": str(path), "tokens": t, "lines": text.count("\n") + 1,
+                     "front_matter_tokens": tokens(fm.group(0)) if fm else 0})
         for n, line in enumerate(text.splitlines(), 1):
             if RULE_LINE.match(line):
                 rules += 1
@@ -143,7 +145,7 @@ def _task(folder):
 def hook_files(home, claude_dir, extra):
     if home is None:
         return [KIT / "hooks" / "hooks.json"] + extra
-    found = [claude_dir / "settings.json", claude_dir / "settings.local.json", home / "hooks" / "hooks.json"]
+    found = [claude_dir / "settings.json", claude_dir / "settings.local.json"] + sorted((home / "hooks").glob("*.json"))
     found += sorted(home.glob("*/.claude/settings*.json")) + sorted(home.glob("managers/*/.claude/settings*.json"))
     found += sorted((claude_dir / "plugins").glob("**/hooks/hooks.json")) if (claude_dir / "plugins").is_dir() else []
     return [p for p in found if p.exists()] + extra
@@ -242,10 +244,10 @@ def show(r):
     files = {}
     for s in r["sessions"]:
         for f in s["files"]:
-            files[f["file"]] = f["tokens"]
+            files[f["file"]] = (f["tokens"], f.get("front_matter_tokens", 0))
     print("\nBy file")
-    for f, t in sorted(files.items(), key=lambda x: -x[1]):
-        print("  %6d  %s" % (t, f))
+    for f, (t, fm) in sorted(files.items(), key=lambda x: -x[1][0]):
+        print("  %6d  %s%s" % (t, f, "  (%d of them in the front matter block at its top)" % fm if fm > 200 else ""))
     c = r["programs"]
     print("\nPrograms started: per user message %d, per shell command %d, per reply end %d, at session start %d  (%d hook scripts)"
           % (c["per_message"], c["per_command"], c["per_reply"], c["at_session_start"], len(r["hook_scripts"])))
