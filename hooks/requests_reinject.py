@@ -7,7 +7,7 @@ saved to <SBK_HOME>/requests/<session>.md. Subagent compaction leaves that archi
 The requests_reinject mode enables this behavior for every setting except off.
 
 UserPromptSubmit (hand-over): when the conversation carries more than config "handover_tokens"
-(default 150000) tokens, tell Claude once (again only after compaction) to write the hand-over
+(default 100000) tokens, tell Claude once (again only after compaction) to write the hand-over
 into ONE fixed task.md (<SBK_HOME>/task.md for the Basic main conversation, <SBK_HOME>/entry/task.md
 for the entry), save the user's words to <SBK_HOME>/requests/<session>.md, and record both in
 <SBK_HOME>/state/handover.json. This is for conversations in a window (the Basic main conversation,
@@ -168,7 +168,7 @@ def handover_notice(data, sid):
     path = data.get("transcript_path")
     if not path:
         return
-    limit = int(config().get("handover_tokens", 150000))
+    limit = int(config().get("handover_tokens", 100000))
     n = conversation_tokens(path)
     if n < limit:
         return
@@ -211,8 +211,9 @@ def handover_notice(data, sid):
         except Exception:
             pass
         add_context("UserPromptSubmit",
-                    "This conversation now carries about %dk tokens (hand-over threshold %dk). After answering "
-                    "this message, hand over: update %s (create it if missing; top section \"Now\": "
+                    "This conversation now carries about %dk tokens (hand-over threshold %dk). If the user is waiting "
+                    "for an answer, give it first, whole; a hand-over never comes between a question and its "
+                    "answer. Then hand over: update %s (create it if missing; top section \"Now\": "
                     "decisions still in force with the user's words and dates, work half done, background "
                     "jobs and their output paths, next steps and dates; finished items one line each under "
                     "\"Closed\", the long text appended to task-archive.md next to it). %s The user's words are "
@@ -239,8 +240,9 @@ def handover_notice(data, sid):
         close = ("Say nothing about this to the user and do not ask them to open anything: this conversation "
                  "goes on after compaction, and the next one of this name reads the file by itself.")
     add_context("UserPromptSubmit",
-                "This conversation now carries about %dk tokens (hand-over threshold %dk). After answering "
-                "this message, hand over: update %s (top section \"Now\": "
+                "This conversation now carries about %dk tokens (hand-over threshold %dk). If the user is waiting "
+                "for an answer, give it first, whole; a hand-over never comes between a question and its "
+                "answer. Then hand over: update %s (top section \"Now\": "
                 "decisions still in force with the user's words and dates, work half done, next steps; "
                 "finished items one line each under \"Closed\", the long text appended to task-archive.md "
                 "next to it). %s The user's words are saved in %s. %s"

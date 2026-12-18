@@ -24,6 +24,7 @@ The safety checks (hooks) are small programs Claude Code runs automatically, for
 - `clock_time` - checked by the same hook, on Write, Edit, Bash and PowerShell: an approximate clock time Claude newly writes (`10:2x`) whose window has not started yet; Claude has no clock and rounds up, so it records a time that has not come. Times on the search side of a replace or grep, in backticks, already in the file, or more than an hour ahead are left alone. Basic: on (`log`, a log line only); `deny` refuses the step and gives the real time.
 - `reply_lang` - when the `language` in config.json is Chinese, notices a reply to you written in English. Basic: on (`log`, a log line only); `block` stops the entry once and asks for the same reply in your language.
 - `windows_left` - on Windows (with psutil installed), at the end of each reply lists the windows this session opened and left on your screen (never browsers, explorer or console windows). Basic: on (`log`, a log line only); `block` closes them.
+- `dispatch` - not a check of its own: it runs all the hooks of one event in one process and joins their answers (deny over ask), so an event starts one program instead of three to five. It has no mode; each hook above keeps its own.
 
 ## Where your data lives
 

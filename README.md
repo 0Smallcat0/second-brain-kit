@@ -68,7 +68,7 @@ Just say it in your own words:
 
 ## More
 
-[Guide](docs/GUIDE.md) · [Safety and data](docs/SAFETY.md) · [Questions and costs](docs/FAQ.md) · [Install details and manual install](docs/INSTALL.md) · [How it works](docs/HOW-IT-WORKS.md) · [Full plan](docs/ADVANCED.md) · [Pitfalls](docs/PITFALLS.md)
+[Guide](docs/GUIDE.md) · [Safety and data](docs/SAFETY.md) · [Questions and costs](docs/FAQ.md) · [Install details and manual install](docs/INSTALL.md) · [Keeping it light](docs/LIGHT.md) · [How it works](docs/HOW-IT-WORKS.md) · [Full plan](docs/ADVANCED.md) · [Pitfalls](docs/PITFALLS.md)
 
 ## License
 

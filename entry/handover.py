@@ -26,7 +26,7 @@ be replaced by a fresh one at any time:
 Results: RENEWED, BUSY (it is working; try later), NO-HANDOVER (task.md did not change in time; the
 old session is kept), NOT-RUNNING.
 Size = the input of the session's last reply (input + cache read + cache creation + output tokens).
-config.json: "handover_tokens" (default 150000), "handover_wait_min" (default 15, `run` only), "handover_per_tick"
+config.json: "handover_tokens" (default 100000), "handover_wait_min" (default 15, `run` only), "handover_per_tick"
 (default 1: replacements per tick), "handover_min_age_min" (default 60: a session whose process started less than
 this ago is not asked for its hand-over; a fresh one reads its task.md and files and works, and was renewed again
 13-20 minutes after its start, one topic three times in 40 minutes on 2026-11-28; above the threshold before that,
@@ -235,7 +235,7 @@ def words(path, out, replies=20):
 
 
 def threshold():
-    return int(session.cfg().get("handover_tokens", 150000))
+    return int(session.cfg().get("handover_tokens", 100000))
 
 
 def age_min(r, now=None):

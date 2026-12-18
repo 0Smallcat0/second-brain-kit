@@ -1406,6 +1406,127 @@ def slim_tests(tmp):
           and 'if to == "slim"' in asrc and "slim.daily(now)" in asrc, "")
 
 
+def light_tests(tmp):
+    """One process per event (hooks/dispatch.py), the weight budget (scripts/weight.py), and the template lines
+    that keep the kit from growing back."""
+    H = KIT / "hooks"
+    hm, v = tmp / "lighthome", tmp / "lightvault"
+    (hm / "state").mkdir(parents=True)
+    (v / "x").mkdir(parents=True)
+    (v / ".sbk-vault").write_text("", encoding="utf-8")
+    (v / "x" / "n.md").write_text("# n\n", encoding="utf-8")
+    (hm / "config.json").write_text(json.dumps({"vault": str(v)}), encoding="utf-8")
+    env = {"SBK_HOME": str(hm), "SBK_VAULT": ""}
+    three = ["read_whole.py", "vault_guard.py", "path_escape.py"]
+
+    def ev(cmd):
+        return {"tool_name": "Bash", "cwd": str(v), "hook_event_name": "PreToolUse", "tool_input": {"command": cmd}}
+    rc, alone, _ = run([H / "vault_guard.py"], ev("git push origin main"), env)
+    rc, out, err = run([H / "dispatch.py"] + three, ev("git push origin main"), env)
+    check("dispatch: three hooks in one process give the answer the one hook that speaks gives alone",
+          rc == 0 and '"permissionDecision": "ask"' in out and json.loads(out) == json.loads(alone), out + err)
+    rc, out, err = run([H / "dispatch.py"] + three, ev("head -5 x/n.md && git push origin main"), env)
+    check("dispatch: deny wins over ask, and the answer is one JSON object",
+          rc == 0 and len(out.strip().splitlines()) == 1
+          and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny", out + err)
+    rc, out, err = run([H / "dispatch.py"] + three, ev("ls"), env)
+    check("dispatch: no hook speaks -> no output, exit 0", rc == 0 and out.strip() == "", out + err)
+    rc, out, err = run([H / "dispatch.py", "nope.py", "../x.py", "vault_guard.py"], ev("git push origin main"), env)
+    check("dispatch: a missing or odd name is skipped and the rest still run (fail open)",
+          rc == 0 and '"permissionDecision": "ask"' in out, out + err)
+    code = ("import sys, json; sys.path.insert(0, %r); import dispatch\n"
+            "c = lambda t: {'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': t}}\n"
+            "b = lambda t: {'decision': 'block', 'reason': t}\n"
+            "print(json.dumps([dispatch.join([c('one'), c('two')]), dispatch.join([b('r1'), b('r2')]), dispatch.join([])]))" % str(H))
+    rc, out, err = run(["-c", code])
+    try:
+        j1, j2, j3 = json.loads(out)
+    except Exception:
+        j1 = j2 = j3 = {}
+    check("dispatch: added context is joined, Stop reasons are joined into one block, nothing stays nothing",
+          j1 == {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "one\n\ntwo"}}
+          and j2 == {"decision": "block", "reason": "r1\n\nr2"} and j3 is None, out + err)
+    for name in ("hooks/hooks.json", "templates/settings.hooks.example.json"):
+        block = json.loads((KIT / name).read_text(encoding="utf-8"))["hooks"]
+        many = [(e, len(g["hooks"])) for e, gs in block.items() for g in gs if len(g["hooks"]) != 1]
+        check("light: %s starts one program per event group (several hooks go on one dispatch.py line)" % name, not many, many)
+    W = KIT / "scripts" / "weight.py"
+    rc, out, err = run([W, "--check"])
+    check("weight: the kit as shipped is within its budget (text read at session start, programs per step, no story lines)",
+          rc == 0 and "Within budget." in out, out[-600:] + err)
+    rc, out, err = run([W, "--json"])
+    try:
+        r = json.loads(out)
+    except Exception:
+        r = {"programs": {}, "sessions": []}
+    check("weight: one user message, one reply end and one shell command start at most 1, 1 and 2 programs",
+          r["programs"].get("per_message") == 1 and r["programs"].get("per_reply") == 1 and r["programs"].get("per_command") == 2,
+          r["programs"])
+    # the numbers below are the 0.2.9 templates measured with this file: no session kind may start heavier than it did
+    was = {"basic (one conversation)": 5229, "entry": 6953, "topic": 6260, "maintenance": 7100}
+    now = {s["session"]: s["tokens"] for s in r["sessions"]}
+    check("weight: no session kind reads more rules at its start than it did in 0.2.9",
+          now and all(now.get(k, 10 ** 9) <= n for k, n in was.items()), now)
+    fat, cl = tmp / "fathome", tmp / "fatclaude"
+    (fat / "entry").mkdir(parents=True)
+    (fat / "managers" / "study").mkdir(parents=True)
+    (fat / "logs").mkdir()
+    cl.mkdir()
+    (cl / "CLAUDE.md").write_text("# rules\n@extra.md\n- Reply in the user's language.\n", encoding="utf-8")
+    (cl / "extra.md").write_text("- pulled in by an @ line\n", encoding="utf-8")
+    (fat / "config.json").write_text(json.dumps({"weight_budget": {"session_tokens": 2000}}), encoding="utf-8")
+    (fat / "entry" / "CLAUDE.md").write_text(
+        "# entry\n" + "".join("- 12-0%d 19:3%d he said 「這個答案完全不對你到底有沒有看」 so never answer before checking rule %d\n" % (k % 9 + 1, k % 6, k)
+                              for k in range(120)), encoding="utf-8")
+    (fat / "entry" / "task.md").write_text("x" * 20000, encoding="utf-8")
+    (fat / "managers" / "study" / "CLAUDE.md").write_text("# study\n- Only this topic.\n", encoding="utf-8")
+    stamp = (datetime.datetime.now() - datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S")
+    (fat / "logs" / "clock_check.log").write_text("".join("%s deny x\n" % stamp for _ in range(7))
+                                                  + "2020-01-01T00:00:00 deny old\n", encoding="utf-8")
+    (cl / "settings.json").write_text(json.dumps({"hooks": {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python a/clock_check.py"},
+                                                      {"type": "command", "command": "python a/never_fired.py"}]},
+                       {"matcher": "Read", "hooks": [{"type": "command", "command": "python a/reads.py"}]}],
+        "PostToolUse": [{"hooks": [{"type": "command", "command": "python a/after.py"}]}],
+        "Stop": [{"hooks": [{"type": "command", "command": "python a/s1.py"}, {"type": "command", "command": "python a/s2.py"}]}]}}),
+        encoding="utf-8")
+    rc, out, err = run([W, "--home", fat, "--claude-dir", cl, "--check", "--json"])
+    try:
+        r = json.loads(out)
+    except Exception:
+        r = {"over": [], "programs": {}, "logs": [], "sessions": []}
+    over = " | ".join(r["over"])
+    logs = {x["hook"]: x for x in r["logs"]}
+    ent = [s for s in r["sessions"] if s["session"] == "entry"]
+    check("weight --home: a heavy install fails the check and says where: the entry's rules, its task.md, the story lines, programs per step",
+          rc == 1 and "entry reads" in over and "task.md is" in over and "carry a date or a quoted remark" in over
+          and "per_command: 3 programs" in over and "per_reply: 2 programs" in over and "topic study" not in over, over + err)
+    check("weight --home: config weight_budget overrides a budget; a file pulled in by an @ line is counted",
+          r.get("budget", {}).get("session_tokens") == 2000 and ent and any(f["file"].endswith("extra.md") for f in ent[0]["files"]), r.get("budget"))
+    check("weight --home: each hook's log lines of the last 30 days are counted; one with none is listed with 0",
+          logs.get("clock_check", {}).get("lines_30d") == 7 and logs.get("never_fired", {}).get("lines_30d") == 0
+          and logs.get("never_fired", {}).get("registered") is True, r["logs"])
+    T = KIT / "templates"
+    g, e = (T / "CLAUDE.md").read_text(encoding="utf-8"), (T / "entry-CLAUDE.md").read_text(encoding="utf-8")
+    m, mt = (T / "manager-CLAUDE.md").read_text(encoding="utf-8"), (T / "maintenance-CLAUDE.md").read_text(encoding="utf-8")
+    check("light: answer first - what the user sent is read whole before any tool; bookkeeping comes after the reply (global, entry, topic)",
+          "## Answer first" in g and "Before any tool, read what the user sent" in g and "written after the reply, never before it" in g
+          and "nothing written before the reply" in e and "before any tool" in m, "")
+    check("light: one hop - the user's message is passed on word for word and a topic's answer goes back as written; a topic answers the user directly",
+          "never translated, summarised or reworded" in g and "the user's message, word for word" in e
+          and "goes to the user as the topic wrote it" in e and "When the user types to you, answer them directly" in m
+          and "You never report to the user directly" not in m, "")
+    check("light: a lesson replaces a line; rules carry no dates or stories; a check needs a replay that lets good steps through",
+          "rewrites or replaces a line that already exists" in g and "weight.py" in g and "Dates, stories" in g
+          and "never for what a reply says" in g and "weight.py --home ../.. --check" in mt and "at most 1 good step in 20" in mt
+          and "fix the route" in mt and "Take out, every review" in mt and "move it to where it is executed" not in mt
+          and "Put a lesson where it is executed" not in g, "")
+    check("light: a hand-over never comes between a question and its answer (entry template and the hook's notice); threshold 100k",
+          "a hand-over never comes between a question and its answer" in e
+          and (KIT / "hooks" / "requests_reinject.py").read_text(encoding="utf-8").count("a hand-over never comes between a question and its") == 2
+          and json.loads((T / "config.json").read_text(encoding="utf-8"))["handover_tokens"] == 100000, "")
+
+
 def main():
     keep = "--keep" in sys.argv
     tmp = Path(tempfile.mkdtemp(prefix="sbk-selftest-"))
@@ -2902,8 +3023,8 @@ def main():
         hdue = hw / "state" / "handover_due.json"
         t0 = time.time()
         rc, out, err = run([HO, "check"], env=envl)
-        check("handover: above 150k and idle -> asked and flagged for the tick, returns at once; under it -> left alone",
-              "ASKED: study" in out and "work 40k (under 150k)" in out and "study" in json.loads(hdue.read_text(encoding="utf-8"))
+        check("handover: above the threshold and idle -> asked and flagged for the tick, returns at once; under it -> left alone",
+              "ASKED: study" in out and "work 40k (under 100k)" in out and "study" in json.loads(hdue.read_text(encoding="utf-8"))
               and "work" not in json.loads(hdue.read_text(encoding="utf-8")) and time.time() - t0 < 20, out + err)
         # L0928: 3+ long sessions at the daily check froze the tick 21:31-22:07 (run() waited 15 min each)
         ag(("study", "idle"), ("work", "idle"), ("art", "idle"))
@@ -3542,7 +3663,7 @@ def main():
         cfg = json.loads((KIT / "templates" / "config.json").read_text(encoding="utf-8"))
         check("config template: plan empty until asked; Pro starting values for sessions, wakes and hand-over",
               cfg.get("plan") == "" and "wake" not in cfg and cfg.get("routing") == "inbox" and cfg.get("max_sessions") == 2
-              and cfg.get("wake_limits") == {"per_day": 4, "min_gap_min": 120} and cfg.get("handover_tokens") == 150000
+              and cfg.get("wake_limits") == {"per_day": 4, "min_gap_min": 120} and cfg.get("handover_tokens") == 100000
               and "outside_resources" in cfg and "other_tools" not in cfg, cfg)
         check("config template: Basic level, history not read until the user says yes, modes", cfg.get("level") == "basic" and cfg.get("read_history") is False and cfg["modes"] == {
             "vault_guard": "ask", "read_whole": "deny", "requests_reinject": "warn",
@@ -4038,6 +4159,10 @@ def main():
             r = subprocess.run([sh, str(H / "run.sh"), "usage_warn.py"], input="{}", capture_output=True, text=True,
                                env=dict(os.environ, SBK_HOME=str(home), ANTHROPIC_API_KEY="x"))
             check("run.sh: starts a hook through whichever python exists", r.returncode == 0, r.stderr)
+            r = subprocess.run([sh, str(H / "run.sh"), "dispatch.py", "usage_warn.py", "learn_notice.py"], input="{}",
+                               capture_output=True, text=True, env=dict(os.environ, SBK_HOME=str(home), ANTHROPIC_API_KEY="x"))
+            check("run.sh: passes the hook names on to dispatch.py (one start for the hooks of an event)", r.returncode == 0, r.stderr)
+        light_tests(tmp)
     finally:
         if not keep:
             def _rw(func, p, _exc):  # git objects are read-only on Windows

@@ -12,7 +12,7 @@
   "routing": "inbox",
   "max_sessions": 2,
   "wake_limits": {"per_day": 4, "min_gap_min": 120},
-  "handover_tokens": 150000,
+  "handover_tokens": 100000,
   "pref_budget": 25,
   "review": "weekly sun 20:00",
   "modes": {

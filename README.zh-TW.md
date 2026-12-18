@@ -68,7 +68,7 @@
 
 ## 更多
 
-[使用指南](docs/zh-TW/指南.md) · [安全與資料](docs/zh-TW/安全與資料.md) · [常見問題與費用](docs/zh-TW/常見問題.md) · [安裝細節與手動安裝](docs/zh-TW/安裝.md) · [運作原理](docs/zh-TW/運作原理.md) · [完整款](docs/zh-TW/進階功能.md) · [踩過的坑](docs/zh-TW/踩過的坑.md)
+[使用指南](docs/zh-TW/指南.md) · [安全與資料](docs/zh-TW/安全與資料.md) · [常見問題與費用](docs/zh-TW/常見問題.md) · [安裝細節與手動安裝](docs/zh-TW/安裝.md) · [保持輕量](docs/zh-TW/保持輕量.md) · [運作原理](docs/zh-TW/運作原理.md) · [完整款](docs/zh-TW/進階功能.md) · [踩過的坑](docs/zh-TW/踩過的坑.md)
 
 ## 授權
 

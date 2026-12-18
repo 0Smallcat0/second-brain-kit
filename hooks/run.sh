@@ -1,6 +1,7 @@
 #!/bin/sh
 # Start a hook script with whichever Python 3 exists (python3, python or py), on Linux, macOS
-# and Windows (Git Bash). Usage: run.sh <script.py>   (stdin is passed through)
+# and Windows (Git Bash). Usage: run.sh <script.py> [arguments]   (stdin is passed through)
+# The registered form is `run.sh dispatch.py a.py b.py c.py`: one start runs every hook of that event.
 # If no Python 3 is found the hook does nothing and exits 0, so Claude is never blocked.
 # Heartbeat: when a Python is found, one tiny file <SBK_HOME>/state/hooks-heartbeat.json records the
 # time and the hook that ran. /sbk-status and setup read it: no stamp means the hooks are not running
@@ -16,7 +17,8 @@ for py in python3 python py; do
       printf '{"time": "%s", "hook": "%s"}
 ' "$(date +%Y-%m-%dT%H:%M:%S)" "$1" > "$home/state/hb.$$" 2>/dev/null         && mv -f "$home/state/hb.$$" "$home/state/hooks-heartbeat.json" 2>/dev/null
     fi
-    exec "$py" "$script"
+    shift
+    exec "$py" "$script" "$@"
   fi
 done
 exit 0

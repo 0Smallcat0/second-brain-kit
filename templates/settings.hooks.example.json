@@ -1,5 +1,5 @@
 {
-  "_comment": "Manual install only (not needed when you installed the plugin). Merge the \"hooks\" block into ~/.claude/settings.json and replace __KIT__ with the folder where the hook files were copied, for example /home/me/.sbk/hooks. The sh wrapper picks python3, python or py. On Windows this needs Git for Windows (Git Bash); without it the hooks cannot start, and onFailure continue lets the tool call go ahead instead of blocking it.",
+  "_comment": "Manual install only (not needed when you installed the plugin). Merge the \"hooks\" block into ~/.claude/settings.json and replace __KIT__ with the folder where the hook files were copied, for example /home/me/.sbk/hooks. The sh wrapper picks python3, python or py; dispatch.py runs all the hooks of one event in one process (copy it with the others). On Windows this needs Git for Windows (Git Bash); without it the hooks cannot start, and onFailure continue lets the tool call go ahead instead of blocking it.",
   "hooks": {
     "SessionStart": [
       {
@@ -7,20 +7,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"__KIT__/run.sh\" inbox_notice.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" requests_reinject.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" learn_notice.py",
-            "timeout": 10,
+            "command": "sh \"__KIT__/run.sh\" dispatch.py inbox_notice.py requests_reinject.py learn_notice.py",
+            "timeout": 30,
             "onFailure": "continue"
           }
         ]
@@ -30,26 +18,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"__KIT__/run.sh\" inbox_notice.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" level_notice.py",
-            "timeout": 15,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" requests_reinject.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" learn_notice.py",
-            "timeout": 10,
+            "command": "sh \"__KIT__/run.sh\" dispatch.py inbox_notice.py level_notice.py requests_reinject.py learn_notice.py",
+            "timeout": 45,
             "onFailure": "continue"
           }
         ]
@@ -60,26 +30,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"__KIT__/run.sh\" usage_warn.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" inbox_notice.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" requests_reinject.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" learn_notice.py",
-            "timeout": 10,
+            "command": "sh \"__KIT__/run.sh\" dispatch.py usage_warn.py inbox_notice.py requests_reinject.py learn_notice.py",
+            "timeout": 40,
             "onFailure": "continue"
           }
         ]
@@ -91,20 +43,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"__KIT__/run.sh\" read_whole.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" vault_guard.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" path_escape.py",
-            "timeout": 10,
+            "command": "sh \"__KIT__/run.sh\" dispatch.py read_whole.py vault_guard.py path_escape.py",
+            "timeout": 30,
             "onFailure": "continue"
           }
         ]
@@ -114,14 +54,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"__KIT__/run.sh\" vault_guard.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" path_escape.py",
-            "timeout": 10,
+            "command": "sh \"__KIT__/run.sh\" dispatch.py vault_guard.py path_escape.py",
+            "timeout": 20,
             "onFailure": "continue"
           }
         ]
@@ -167,32 +101,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"__KIT__/run.sh\" stop_evidence.py",
-            "timeout": 15,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" report_notice.py",
-            "timeout": 15,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" vault_snapshot.py",
-            "timeout": 45,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" windows_left.py",
-            "timeout": 15,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"__KIT__/run.sh\" reply_lang.py",
-            "timeout": 10,
+            "command": "sh \"__KIT__/run.sh\" dispatch.py stop_evidence.py report_notice.py vault_snapshot.py windows_left.py reply_lang.py",
+            "timeout": 100,
             "onFailure": "continue"
           }
         ]

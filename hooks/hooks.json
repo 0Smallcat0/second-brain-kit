@@ -1,5 +1,5 @@
 {
-  "description": "second-brain-kit guard hooks. Each one fails open and reads its mode (off/log/warn/ask/deny/block) from ~/.sbk/config.json. Without that file the Basic defaults apply: vault_guard ask (the shell tools Bash and PowerShell, and file edits), read_whole deny (a vault note read in fragments by a shell command is refused; a partial Read of a note gets one line of context), requests_reinject warn (words back after compaction; hand-over notice above handover_tokens; a waiting hand-over is picked up at session start), stop_evidence log, report_notice warn (in a topic session, a step that changes something the user can see gets a note to tell the entry at once; block also stops a turn that ends with one the entry has not heard), vault_snapshot warn (commits the changed notes when a reply ends), usage_warn off, inbox_notice off, level_notice warn (weekly upgrade check and the light review of the learning loop, notes folder and entry folder only), windows_left log (at the end of each reply lists the windows this conversation opened and left on the screen; block closes them), learn_notice warn (reminds Claude to record a correction or confirmation in the 和 AI 協作 note; at session start puts the note's sorted preferences into the conversation), reply_lang log (a reply to the user written in English while config language is Chinese is logged; block asks for the same reply in the user's language). ask_guard deny (in a background conversation a question dialog is refused while the user has not typed for ask_present_min minutes, 10 by default: the dialog would hold the whole conversation until he is back; Claude asks in plain text and goes on). path_escape log (a Windows path inside an ordinary string of code given in the command itself, a heredoc fed to python or python -c, is logged; deny refuses the call: the Bash tool halves doubled backslashes and Python reads backslash-a, -f, -U as escapes); the same hook's clock_time log (a file edit or shell command that newly writes an approximate time such as 10:2x whose window has not started yet is logged; deny refuses it and gives the real time: Claude has no clock and rounds up; a time on the search side of sed, replace or grep, or in backticks, is left alone). Every hook is shell form with onFailure continue: where Git Bash is missing, a hook that cannot start must not block a tool call (hooks page, 'Failed hooks on Windows without Git Bash'). hooks/run.sh stamps ~/.sbk/state/hooks-heartbeat.json each time it starts a hook, so /sbk-status can tell hooks that are quiet from hooks that are not running.",
+  "description": "second-brain-kit guard hooks. Each one fails open and reads its mode (off/log/warn/ask/deny/block) from ~/.sbk/config.json. Without that file the Basic defaults apply: vault_guard ask (the shell tools Bash and PowerShell, and file edits), read_whole deny (a vault note read in fragments by a shell command is refused; a partial Read of a note gets one line of context), requests_reinject warn (words back after compaction; hand-over notice above handover_tokens; a waiting hand-over is picked up at session start), stop_evidence log, report_notice warn (in a topic session, a step that changes something the user can see gets a note to tell the entry at once; block also stops a turn that ends with one the entry has not heard), vault_snapshot warn (commits the changed notes when a reply ends), usage_warn off, inbox_notice off, level_notice warn (weekly upgrade check and the light review of the learning loop, notes folder and entry folder only), windows_left log (at the end of each reply lists the windows this conversation opened and left on the screen; block closes them), learn_notice warn (reminds Claude to record a correction or confirmation in the 和 AI 協作 note; at session start puts the note's sorted preferences into the conversation), reply_lang log (a reply to the user written in English while config language is Chinese is logged; block asks for the same reply in the user's language). ask_guard deny (in a background conversation a question dialog is refused while the user has not typed for ask_present_min minutes, 10 by default: the dialog would hold the whole conversation until he is back; Claude asks in plain text and goes on). path_escape log (a Windows path inside an ordinary string of code given in the command itself, a heredoc fed to python or python -c, is logged; deny refuses the call: the Bash tool halves doubled backslashes and Python reads backslash-a, -f, -U as escapes); the same hook's clock_time log (a file edit or shell command that newly writes an approximate time such as 10:2x whose window has not started yet is logged; deny refuses it and gives the real time: Claude has no clock and rounds up; a time on the search side of sed, replace or grep, or in backticks, is left alone). Every hook is shell form with onFailure continue: where Git Bash is missing, a hook that cannot start must not block a tool call (hooks page, 'Failed hooks on Windows without Git Bash'). The hooks of one event run in ONE process (hooks/run.sh dispatch.py a.py b.py ...: hooks/dispatch.py calls each hook's main() in turn and joins their answers: deny over ask, Stop reasons joined, added context joined), so an event costs one start however many hooks listen to it; each hook still has its own file, mode, log and --replay and can be run alone. hooks/run.sh stamps ~/.sbk/state/hooks-heartbeat.json each time it starts a hook, so /sbk-status can tell hooks that are quiet from hooks that are not running.",
   "hooks": {
     "SessionStart": [
       {
@@ -7,20 +7,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" inbox_notice.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" requests_reinject.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" learn_notice.py",
-            "timeout": 10,
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" dispatch.py inbox_notice.py requests_reinject.py learn_notice.py",
+            "timeout": 30,
             "onFailure": "continue"
           }
         ]
@@ -30,26 +18,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" inbox_notice.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" level_notice.py",
-            "timeout": 15,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" requests_reinject.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" learn_notice.py",
-            "timeout": 10,
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" dispatch.py inbox_notice.py level_notice.py requests_reinject.py learn_notice.py",
+            "timeout": 45,
             "onFailure": "continue"
           }
         ]
@@ -60,26 +30,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" usage_warn.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" inbox_notice.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" requests_reinject.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" learn_notice.py",
-            "timeout": 10,
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" dispatch.py usage_warn.py inbox_notice.py requests_reinject.py learn_notice.py",
+            "timeout": 40,
             "onFailure": "continue"
           }
         ]
@@ -91,20 +43,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" read_whole.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" vault_guard.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" path_escape.py",
-            "timeout": 10,
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" dispatch.py read_whole.py vault_guard.py path_escape.py",
+            "timeout": 30,
             "onFailure": "continue"
           }
         ]
@@ -114,14 +54,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" vault_guard.py",
-            "timeout": 10,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" path_escape.py",
-            "timeout": 10,
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" dispatch.py vault_guard.py path_escape.py",
+            "timeout": 20,
             "onFailure": "continue"
           }
         ]
@@ -167,32 +101,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" stop_evidence.py",
-            "timeout": 15,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" report_notice.py",
-            "timeout": 15,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" vault_snapshot.py",
-            "timeout": 45,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" windows_left.py",
-            "timeout": 15,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" reply_lang.py",
-            "timeout": 10,
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" dispatch.py stop_evidence.py report_notice.py vault_snapshot.py windows_left.py reply_lang.py",
+            "timeout": 100,
             "onFailure": "continue"
           }
         ]
