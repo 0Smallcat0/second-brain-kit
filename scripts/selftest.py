@@ -1525,6 +1525,9 @@ def light_tests(tmp):
           "a hand-over never comes between a question and its answer" in e
           and (KIT / "hooks" / "requests_reinject.py").read_text(encoding="utf-8").count("a hand-over never comes between a question and its") == 2
           and json.loads((T / "config.json").read_text(encoding="utf-8"))["handover_tokens"] == 100000, "")
+    check("light: the correction reminder says answer first, the one line is the last step of the turn",
+          "first put the thing right and answer" in (KIT / "hooks" / "learn_notice.py").read_text(encoding="utf-8")
+          and "ONE line this turn" not in (KIT / "hooks" / "learn_notice.py").read_text(encoding="utf-8"), "")
 
 
 def main():

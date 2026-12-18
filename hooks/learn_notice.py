@@ -3,7 +3,7 @@
 
 When the user's message looks like a correction ("不對", "我說過", "that's not what I asked") or a
 confirmation ("就是這樣", "這樣可以", "perfect, that's it"), it adds one line of context reminding
-Claude to write ONE line this turn into the 和 AI 協作 note with entry/learn.py:
+Claude to answer first and then, as the last step of the turn, write ONE line into the 和 AI 協作 note with entry/learn.py:
     - date | correction or confirmed | kind | "the user's words"
 It names the kinds already in the note so the same kind gets the same name (that is what lets the
 weekly review count repeats). Claude decides whether the message really is one; the hook only reminds.
@@ -155,7 +155,9 @@ def message(kind, hit, note, kinds):
     names = ("Kinds already in the note (reuse one if it fits, word for word): " + "; ".join(kinds) + "."
              if kinds else "The note has no lines yet; name the kind in a few words the user would use.")
     return ("[second-brain-kit learning loop] The user's message looks like %s (matched \"%s\"). If it is one "
-            "about your work in this conversation, write ONE line this turn in the 和 AI 協作 note (%s): "
+            "about your work in this conversation: first put the thing right and answer, going over the whole answer "
+            "again and not only the corrected point; then, as the last step of this turn, write ONE line in the "
+            "和 AI 協作 note (%s): "
             "%s add %s \"<kind: a short fixed name>\" \"<the user's words, verbatim>\". %s If it is not "
             "(a question, a quote, about someone else), write nothing. Do not mention this reminder to the user."
             % (what, hit, note.as_posix(), learn_cmd(), kind, names))
