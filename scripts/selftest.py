@@ -2342,6 +2342,15 @@ def main():
         rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.dedupe())" % str(KIT / "entry")], env=envl)
         check("session duplicates: two busy conversations of one topic are reported, neither is stopped",
               "claude stop" not in out and "also busy, left running: id0" in out, out + err)
+        # a conversation opened by hand in the topic's folder is a visitor: the topic's own conversation is not stopped for it
+        agents.write_text(json.dumps([{"pid": 100 + i, "id": "id%d" % i, "name": "study", "status": st, "kind": k,
+                                       "cwd": str(hw / "managers" / "study"), "startedAt": i, "sessionId": "sess-study%d" % i}
+                                      for i, (st, k) in enumerate([("idle", "background"), ("busy", "interactive"), ("busy", "interactive")])]),
+                          encoding="utf-8")
+        rc, out, err = run(["-c", "import sys; sys.path.insert(0, %r); import session; print(session.dedupe()); "
+                            "print([r['id'] for r in session.running()])" % str(KIT / "entry")], env=envl)
+        check("session duplicates: test runs opened by hand in a topic's folder do not count as the topic; its own conversation is not stopped",
+              "claude stop" not in out and "live conversations" not in out and "['id0']" in out, out + err)
         # priority: a hot topic (deadline today, the user waiting) gets a place first and is never stopped for
         # one that is not hot; config session_priority orders the rest (a hot topic 11-27 waited 10+ minutes)
         hotf = hw / "state" / "hot.json"; hotf.parent.mkdir(parents=True, exist_ok=True)

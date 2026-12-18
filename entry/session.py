@@ -711,7 +711,11 @@ def rows_all():
                         "alive": bool(r.get("pid")) and (r.get("id") or r.get("sessionId", "")[:8]) not in _STOPPED_IDS,
                         "kind": r.get("kind", ""), "startedAt": r.get("startedAt", 0), "sessionId": r.get("sessionId", ""),
                         "account": (r.get("account") or "") if acct is None else acct})
-    return out
+    # A conversation opened by hand in a topic's folder (a test run, a window the user types into) is a visitor
+    # beside the conversation the kit opened there: it is not the topic. Counted as one, a busy test run was
+    # kept and the idle topic conversation was stopped and its cloud row archived in its place.
+    kit = {r["name"] for r in out if r["kind"] == "background"}
+    return [r for r in out if r["name"] not in kit or r["kind"] in ("", "background")]
 
 
 def running():
