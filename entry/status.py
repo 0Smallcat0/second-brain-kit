@@ -35,9 +35,10 @@ def hooks_line(home, now=None):
         hb = json.loads((home / "state" / "hooks-heartbeat.json").read_text(encoding="utf-8"))
         t = datetime.datetime.strptime(hb["time"][:19], "%Y-%m-%dT%H:%M:%S")
     except Exception:
-        return ("hooks: NO STAMP - the safety hooks have never run on this computer. Python or Git Bash is missing, "
-                "or the app was not restarted after installing them. Quit and reopen the Claude app (terminal: open a "
-                "new window), start a new conversation, then run this again.")
+        return ("hooks: NO STAMP - the safety hooks have not run on this computer yet. Python%s is missing, "
+                "no conversation was started since the install, or the app was not restarted after installing them. Quit and reopen the Claude app (terminal: open a "
+                "new window), start a new conversation, then run this again."
+                % (" or Git Bash" if os.name == "nt" else ""))
     age = (now or datetime.datetime.now()) - t
     return "hooks: last ran %s (%s)%s" % (hb["time"][:16].replace("T", " "), hb.get("hook", "?"),
                                           "  - more than 7 days ago: are the hooks still on?" if age.days >= 7 else "")

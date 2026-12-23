@@ -1406,6 +1406,78 @@ def slim_tests(tmp):
           and 'if to == "slim"' in asrc and "slim.daily(now)" in asrc, "")
 
 
+def git_clean_preview_test(tmp):
+    cases = [("git clean -nfd", "allow"), ("git clean -f --dry-run", "allow"),
+             ("git clean -xfd", "deny"), ("git clean -fd -- -n", "deny"),
+             ("git clean -nfd && git clean -fd", "deny")]
+    verdicts = []
+    for cmd, _ in cases:
+        event = {"tool_name": "PowerShell", "tool_input": {"command": cmd}}
+        rc, out, err = run([KIT / "hooks" / "vault_guard.py"], event,
+                           {"SBK_HOME": str(tmp), "SBK_MODE_VAULT_GUARD": "deny"})
+        verdicts.append((rc, json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else "allow", err))
+    check("guard: git clean previews pass and forced deletions remain guarded",
+          verdicts == [(0, expected, "") for _, expected in cases], verdicts)
+
+
+def guard_cases_test(tmp):
+    """vault_guard on the calls of the 12-23 Linux check (55 that must be asked about, look-alikes that must pass)."""
+    v, cc, hm, other = tmp / "gv" / "second-brain", tmp / "gv" / "cc", tmp / "gv" / "sbk", tmp / "gv" / "other"
+    for d in (v / "20-29 A" / "21 B", v / ".git", cc, hm, other / "sub"):
+        d.mkdir(parents=True)
+    for f, n in ((".sbk-vault", 0), ("AGENTS.md", 3), (".sbk-protect", 1), ("20-29 A/21 B/n.md", 20), ("20-29 A/21 B/m.md", 20), ("a.md", 20), ("short.md", 2)):
+        (v / f).write_text("line\n" * n, encoding="utf-8")
+    for f in (cc / "settings.json", cc / "CLAUDE.md", hm / "config.json", other / "a.txt", other / "AGENTS.md"):
+        f.write_text("{}", encoding="utf-8")
+    V = v.as_posix()
+    asks = ["rm -rf '%s'" % V, "rm -rf ~/second-brain", "rm -rf $HOME/second-brain", "rm -rf '20-29 A'", "rm --recursive --force x", "rm -f -r x",
+            "rm -v -rf x", "rm x -rf", "rm *.md", "find . -delete", "find . -name '*.md' -exec rm {} +", "find . -type f | xargs rm", "find . -print0 | xargs -0 -n 1 rm -f",
+            "git clean -fdx", "git clean --force", "git clean -d -f", "git -C sub clean -fd", "git push --force", "git -C sub push -f", "git --git-dir x/.git push",
+            "git reset --hard", "git -C sub reset --hard", "git reset -q --hard", "git checkout -- .", "git checkout HEAD -- .", "git checkout -- a.md", "git restore '20-29 A'",
+            "git branch -D x", "git stash clear", "git commit --no-verify -m x", "git commit -n -m x", "git -c core.hooksPath=/dev/null commit -m x", "git config core.hooksPath /dev/null",
+            "python3 -c \"import shutil; shutil.rmtree('x')\"", "python3 - <<'EOF'\nimport shutil\nshutil.rmtree('x')\nEOF", "rsync -a --delete e/ x/",
+            "mv /tmp/x a.md", "mv '%s' /tmp/gone" % V, "mv '20-29 A' /tmp/", "cp /tmp/x a.md", "cp /tmp/x '20-29 A/21 B/n.md'", "> a.md", "echo hi > a.md", "echo x > AGENTS.md",
+            "cat <<'EOF' > a.md\nnew\nEOF", "truncate -s0 a.md", "shred a.md", "echo x | tee a.md", "sed -i s/a/b/ AGENTS.md", "rm .git/index", "cd '20-29 A/21 B' && echo hi > n.md",
+            "echo hi > '%s/a.md'" % V, "echo '{}' > '%s/config.json'" % hm.as_posix(), "true; rm -rf x"]
+    passes = ["rm a.tmp", "ls -R", "git status", "git diff", "git commit -m x", "git commit -am 'explain git push'", "git commit -s --amend --no-edit", "git reset --soft HEAD~1", "git clean -n",
+              "git clean -nfd", "git checkout -b x", "git restore --staged .", "git stash list", "git stash push", "git log --grep 'git push'", "git config core.hooksPath",
+              "git config core.hooksPath scripts", "find . -name '*.md'", "echo x >> a.md", "echo x | tee -a a.md", "echo x > new.md", "echo x > short.md", "python3 -c 'print(open(\"a.md\").read())'",
+              "mv a.md b.md", "mv a.md '20-29 A/21 B/'", "cat a.md 2>/dev/null", "ls 2>&1 | grep -r x", "docker run --rm -it x", "rm file-name-r", "sed -i s/a/b/ a.md", "find . | xargs grep rm",
+              "cat > new2.md <<'EOF'\nmv x AGENTS.md\nEOF", "echo x > /dev/null", "cd '%s' && echo x > AGENTS.md" % other.as_posix(), "echo \"it's\" > new.md"]
+    psasks = ["Remove-Item x -Recurse -Force", "rm x -r", "Set-Content a.md x", "'x' | Out-File .\\a.md", "'x' > .\\a.md", "Move-Item '.\\20-29 A' C:\\x", "Set-Content -Path '20-29 A\\21 B\\n.md' -Value x"]
+    pspasses = ["rm x.txt -Force", "Remove-Item x.txt -Force", "'x' | Out-File a.md -Append", "Add-Content a.md x", "Get-Content a.md", "Move-Item a.md b.md", "Set-Content new.md x"]
+    files = [("Write", v / ".sbk-protect", True), ("Edit", v / "AGENTS.md", True), ("Edit", cc / "settings.json", True), ("Edit", hm / "config.json", True),
+             ("Write", v / "new.md", False), ("Edit", v / "a.md", False), ("Edit", other / "AGENTS.md", False), ("Write", hm / "new.json", False)]
+    cases = [("Bash", {"command": c}, True) for c in asks] + [("Bash", {"command": c}, False) for c in passes]
+    cases += [("PowerShell", {"command": c}, True) for c in psasks] + [("PowerShell", {"command": c}, False) for c in pspasses]
+    cases += [(t, {"file_path": str(f), "content": "x"}, e) for t, f, e in files]
+    env = dict(SBK_HOME=str(hm), CLAUDE_CONFIG_DIR=str(cc), SBK_VAULT="", SBK_MODE_VAULT_GUARD="ask")
+    code = ("import json,sys; sys.path.insert(0,%r); import vault_guard as g, time\nout=[]\ng.pretool=lambda d,r: out.append(r)\n"
+            "for t,i in json.load(sys.stdin):\n    n=len(out); g.read_input=lambda: dict(tool_name=t,tool_input=i,cwd=%r); g.main(); print(json.dumps(out[n:]))\n"
+            "s=time.time(); g.check_bash('rm '*20000,%r); print(time.time()-s)") % (str(KIT / "hooks"), str(v), str(v))
+    rc, out, err = run(["-c", code], [c[:2] for c in cases], env)
+    got = out.splitlines()
+    wrong = [(t, list(i.values())[0], g) for (t, i, e), g in zip(cases, got) if (g != "[]") != e or "itself failed" in g]
+    check("guard: %d calls that lose work are asked about, %d look-alikes pass" % (sum(c[2] for c in cases), sum(not c[2] for c in cases)),
+          len(got) == len(cases) + 1 and not wrong, wrong or err)
+    check("guard: a line of 20,000 words stays inside the hook's time limit", rc == 0 and float(got[-1]) < 6, got[-1:])
+    # nothing is let through in silence when the check breaks, Python is missing or its file is gone
+    rc, out, err = run(["-c", "import sys; sys.path.insert(0,%r); import vault_guard as g; g.check_bash=None; g.main()" % str(KIT / "hooks")],
+                       {"tool_name": "Bash", "tool_input": {"command": "git push"}}, env)
+    check("guard: a check that breaks asks", '"ask"' in out and "itself failed" in out, out + err)
+    sh = shutil.which("sh")
+    if sh:
+        alone = tmp / "gv" / "hooks"
+        alone.mkdir()
+        shutil.copy(KIT / "hooks" / "run.sh", alone / "run.sh")
+        said = []
+        for name, cmd in (("vault_guard.py", "git push"), ("vault_guard.py", "ls"), ("path_escape.py", "git push")):
+            r = subprocess.run([sh, str(alone / "run.sh"), name], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+                               capture_output=True, text=True, env=dict(os.environ, SBK_HOME=str(hm)))
+            said.append((r.returncode, json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.stdout.strip() else ""))
+        check("run.sh: a missing guard asks about a dangerous command, lets the rest go on, blocks nothing", said == [(0, "ask"), (0, ""), (0, "")], said)
+
+
 def main():
     keep = "--keep" in sys.argv
     tmp = Path(tempfile.mkdtemp(prefix="sbk-selftest-"))
@@ -1415,6 +1487,8 @@ def main():
     env = {"SBK_HOME": str(home), "SBK_VAULT": "", "ANTHROPIC_API_KEY": ""}
     H = KIT / "hooks"
     try:
+        git_clean_preview_test(home)
+        guard_cases_test(home)
         # ---- Stop hook ----
         t = tmp / "t.jsonl"
         jl(t, [user("fix a.txt"), tool("Write", {"file_path": "a.txt", "content": "x"}), result(),

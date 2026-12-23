@@ -89,4 +89,4 @@ Each extra mechanism has a cost in tokens, attention and breakage.
 
 ## 22. Hooks that only work on one machine
 Hard-coded paths, a Windows-only call, a byte-order mark in a JSON line.
-**Fix:** hooks are Python 3 standard library only, started through `hooks/run.sh` which finds whichever Python exists, and they exit 0 on any internal error (fail open) so a broken hook never traps a session.
+**Fix:** hooks are Python 3 standard library only, started through `hooks/run.sh` which finds whichever Python exists, and they exit 0 on any internal error (fail open) so a broken hook never traps a session. The one that guards deletions, `vault_guard`, asks instead of going quiet.

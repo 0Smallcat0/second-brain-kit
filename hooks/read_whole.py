@@ -70,7 +70,7 @@ def to_path(tok, base):
     if "$" in t or "%" in t:
         return None
     t = t.replace("\\", "/")
-    m = re.match(r"^/([a-zA-Z])(/|$)(.*)", t)
+    m = re.match(r"^/([a-zA-Z])(/|$)(.*)", t) if os.name == "nt" else None   # Git Bash: /d/x is D:/x
     if m:
         t = m.group(1) + ":/" + m.group(3)
     if t.startswith("~"):
