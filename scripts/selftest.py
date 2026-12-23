@@ -1237,9 +1237,9 @@ EOF''']
     rc, out, err = run([LC, "--hook", "--now", "2026-12-31T09:00:00"], {"cwd": str(v), "hook_event_name": "SessionStart"},
                        dict(env, SBK_HOME=str(hv)))
     check("v8 item 22: ... and silent when the versions match", "second-brain-kit update" not in out, out + err)
-    check("v8 item 22: SETUP writes bin/VERSION and copies commands/ on the clone route; plugin and marketplace say 0.2.9",
-          "bin/VERSION" in se and "KIT/commands/*.md" in se and pv == "0.2.9"
-          and json.loads((KIT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))["plugins"][0]["version"] == "0.2.9", pv)
+    check("v8 item 22: SETUP writes bin/VERSION and copies commands/ on the clone route; plugin and marketplace say 0.2.10",
+          "bin/VERSION" in se and "KIT/commands/*.md" in se and pv == "0.2.10"
+          and json.loads((KIT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))["plugins"][0]["version"] == "0.2.10", pv)
 
     # ---- item 23: SessionStart covers /clear and forks ----
     ss = hj["hooks"]["SessionStart"]
