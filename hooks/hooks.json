@@ -91,19 +91,19 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" read_whole.py",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" read_whole.py || true",
             "timeout": 10,
             "onFailure": "continue"
           },
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" vault_guard.py",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" vault_guard.py || printf '%s' '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"ask\", \"permissionDecisionReason\": \"The safety check could not start (hooks/run.sh), so nobody checked this call.\"}}'",
             "timeout": 10,
             "onFailure": "continue"
           },
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" path_escape.py",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" path_escape.py || true",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -114,13 +114,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" vault_guard.py",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" vault_guard.py || printf '%s' '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"ask\", \"permissionDecisionReason\": \"The safety check could not start (hooks/run.sh), so nobody checked this call.\"}}'",
             "timeout": 10,
             "onFailure": "continue"
           },
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" path_escape.py",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" path_escape.py || true",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -144,7 +144,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" read_whole.py",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" read_whole.py || true",
             "timeout": 10,
             "onFailure": "continue"
           }

@@ -9,12 +9,17 @@
 # (Python or Git Bash missing, or the app was not restarted after an install).
 dir=$(dirname "$0")
 script="$dir/$1"
+input=""
 home="${SBK_HOME:-$HOME/.sbk}"
 [ -d "$home" ] || { [ -z "$SBK_HOME" ] && [ -d "$HOME/.claude/sbk" ] && home="$HOME/.claude/sbk"; }
 unchecked() {
   case " $* " in *vault_guard.py*) ;; *) exit 0 ;; esac
-  case "$(cat)" in
-    *push*|*--no-verify*|*--hard*|*"clean -"*|*"rm -"*|*-delete*|*rmtree*|*-[Rr]ecurse*|*"rmdir /s"*|*"rd /s"*|*truncate*|*shred*)
+  [ -n "$input" ] || input=$(cat)
+  case "$input" in
+    *'"file_path"'*) case "$input" in *AGENTS.md*|*CLAUDE.md*|*.sbk*|*settings.json*) ;; *) exit 0 ;; esac ;;
+  esac
+  case "$input" in
+    *'"file_path"'*|*[!a-zA-Z._-]"rm "*|*"git restore"*|*"checkout -- "*|*"checkout ."*|*"stash drop"*|*"stash clear"*|*"branch -D"*|*push*|*--no-verify*|*--hard*|*"clean -"*|*"rm -"*|*-delete*|*rmtree*|*-[Rr]ecurse*|*"rmdir /s"*|*"rd /s"*|*truncate*|*shred*)
       printf '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "The safety check could not run (%s), so nobody checked this command."}}\n' "$why" ;;
   esac
   exit 0
@@ -28,7 +33,11 @@ for py in python3 python py; do
       printf '{"time": "%s", "hook": "%s"}
 ' "$(date +%Y-%m-%dT%H:%M:%S)" "$1" > "$home/state/hb.$$" 2>/dev/null         && mv -f "$home/state/hb.$$" "$home/state/hooks-heartbeat.json" 2>/dev/null
     fi
-    exec "$py" "$script"
+    case "$1" in vault_guard.py) ;; *) exec "$py" "$script" ;; esac
+    input=$(cat)        # kept, so that a guard that cannot even start still gets its command looked at
+    printf '%s' "$input" | "$py" "$script" && exit 0
+    why="it stopped with an error"
+    unchecked "$@"
   fi
 done
 why="no Python 3 was found"

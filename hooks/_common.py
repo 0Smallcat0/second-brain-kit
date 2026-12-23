@@ -80,7 +80,10 @@ def _heartbeat():
 
 def config():
     try:
-        return json.loads((home() / "config.json").read_text(encoding="utf-8"))
+        c = json.loads((home() / "config.json").read_text(encoding="utf-8"))
+        if not isinstance(c.get("modes", {}), dict):
+            c["modes"] = {}
+        return c
     except Exception:
         return {}
 

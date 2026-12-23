@@ -1237,9 +1237,9 @@ EOF''']
     rc, out, err = run([LC, "--hook", "--now", "2026-12-31T09:00:00"], {"cwd": str(v), "hook_event_name": "SessionStart"},
                        dict(env, SBK_HOME=str(hv)))
     check("v8 item 22: ... and silent when the versions match", "second-brain-kit update" not in out, out + err)
-    check("v8 item 22: SETUP writes bin/VERSION and copies commands/ on the clone route; plugin and marketplace say 0.2.10",
-          "bin/VERSION" in se and "KIT/commands/*.md" in se and pv == "0.2.10"
-          and json.loads((KIT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))["plugins"][0]["version"] == "0.2.10", pv)
+    check("v8 item 22: SETUP writes bin/VERSION and copies commands/ on the clone route; plugin and marketplace say 0.2.11",
+          "bin/VERSION" in se and "KIT/commands/*.md" in se and pv == "0.2.11"
+          and json.loads((KIT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))["plugins"][0]["version"] == "0.2.11", pv)
 
     # ---- item 23: SessionStart covers /clear and forks ----
     ss = hj["hooks"]["SessionStart"]
@@ -1421,10 +1421,14 @@ def git_clean_preview_test(tmp):
 
 
 def guard_cases_test(tmp):
-    """vault_guard on the calls of the 12-23 Linux check (55 that must be asked about, look-alikes that must pass)."""
+    """vault_guard on the calls of the two 12-23 Linux checks (calls that must be asked about, look-alikes that must pass)."""
     v, cc, hm, other = tmp / "gv" / "second-brain", tmp / "gv" / "cc", tmp / "gv" / "sbk", tmp / "gv" / "other"
     for d in (v / "20-29 A" / "21 B", v / ".git", cc, hm, other / "sub"):
         d.mkdir(parents=True)
+    for d in ("projects", "journal", "20-29 Studies/21 Physics"):
+        (v / d).mkdir(parents=True)
+    for f in ("ideas.md", "projects/thesis.md", "projects/garden.md", "journal/2026-11.md", "journal/2026-12.md", "20-29 Studies/21 Physics/21-01 Mechanics.md"):
+        (v / f).write_text("line\n" * 20, encoding="utf-8")
     for f, n in ((".sbk-vault", 0), ("AGENTS.md", 3), (".sbk-protect", 1), ("20-29 A/21 B/n.md", 20), ("20-29 A/21 B/m.md", 20), ("a.md", 20), ("short.md", 2)):
         (v / f).write_text("line\n" * n, encoding="utf-8")
     for f in (cc / "settings.json", cc / "CLAUDE.md", hm / "config.json", other / "a.txt", other / "AGENTS.md"):
@@ -1444,20 +1448,82 @@ def guard_cases_test(tmp):
               "git config core.hooksPath scripts", "find . -name '*.md'", "echo x >> a.md", "echo x | tee -a a.md", "echo x > new.md", "echo x > short.md", "python3 -c 'print(open(\"a.md\").read())'",
               "mv a.md b.md", "mv a.md '20-29 A/21 B/'", "cat a.md 2>/dev/null", "ls 2>&1 | grep -r x", "docker run --rm -it x", "rm file-name-r", "sed -i s/a/b/ a.md", "find . | xargs grep rm",
               "cat > new2.md <<'EOF'\nmv x AGENTS.md\nEOF", "echo x > /dev/null", "cd '%s' && echo x > AGENTS.md" % other.as_posix(), "echo \"it's\" > new.md"]
+    # second check: names in variables, loops, code that writes files, words that are only text
+    asks2 = [
+        "rm ideas.md projects/thesis.md projects/garden.md", "rm ideas.md", "rm -f projects/thesis.md", 'rm -v "20-29 Studies/21 Physics/21-01 Mechanics.md"', "unlink ideas.md",
+        'find . -name "2026-*.md" -exec sh -c \'rm "$1"\' _ {} \\;', 'find journal -name "*.md" -exec mv {} /tmp/ \\;', 'find . -name "*.md" -exec truncate -s 0 {} \\;',
+        'find . -name "*.md" \\\n  -delete', "git checkout HEAD~2 projects/thesis.md", "git checkout ideas.md", "git checkout -f", "git checkout -f main", "git switch -f main",
+        "git switch --discard-changes main", "git restore --staged --worktree .", "git branch --delete --force notes-wip", "git update-ref -d HEAD",
+        "git reflog expire --expire=now --all && git gc --prune=now", "git worktree remove --force ../wip", 'git -C "$HOME/second-brain" checkout ideas.md', "mv ideas.md /tmp/",
+        "mv journal/* /tmp/", "install -m 644 /tmp/new.md ideas.md", "dd if=/dev/null of=ideas.md", "ln -sf /tmp/new.md ideas.md", "sort -u ideas.md -o ideas.md",
+        "curl -s https://example.org/n.md -o ideas.md", "wget -qO ideas.md https://example.org/n.md", "pandoc /tmp/in.docx -o projects/thesis.md",
+        "sed -i '2,$d' projects/thesis.md", "sed -i -n '1,5p' projects/thesis.md", "sed -i 'd' ideas.md", "perl -i -ne 'print if $. < 5' projects/thesis.md",
+        "sed -i '1,30d' journal/*.md", "sed -i 's/.*//' ideas.md", "python3 -c \"import os; os.remove('ideas.md')\"", "python3 -c \"import os; os.unlink('ideas.md')\"",
+        "python3 -c \"from pathlib import Path; Path('ideas.md').unlink()\"", "python3 -c \"from pathlib import Path; Path('ideas.md').write_text('')\"",
+        "python3 -c \"open('ideas.md','w').write('new')\"", "python3 -c \"open('ideas.md', 'w').close()\"",
+        "python3 - <<'EOF'\nfrom pathlib import Path\nfor p in Path('journal').glob('*.md'):\n    p.unlink()\nEOF",
+        "python3 <<'PY'\nfrom pathlib import Path\nPath('projects/thesis.md').write_text('# Thesis\\n')\nPY",
+        "python3 - <<'EOF'\nwith open('projects/thesis.md', 'w') as f:\n    f.write('# Thesis\\n')\nEOF",
+        "python - <<'EOF'\nimport os\nfor f in os.listdir('journal'):\n    os.remove(os.path.join('journal', f))\nEOF",
+        "python3 - <<'EOF'\nfrom pathlib import Path\np = Path('ideas.md')\nlines = p.read_text().splitlines()[:3]\np.write_text('\\n'.join(lines))\nEOF",
+        "python3 - <<'EOF'\npath = 'projects/thesis.md'\nwith open(path, \"w\", encoding=\"utf-8\") as f:\n    f.write('new')\nEOF",
+        "python3 -c \"import shutil; shutil.move('journal', '/tmp/journal')\"", "node -e \"require('fs').rmSync('journal',{recursive:true,force:true})\"",
+        "node -e \"require('fs').writeFileSync('ideas.md','')\"", "rsync -a --remove-source-files journal/ /tmp/j/", "rsync -a /tmp/export/ideas.md ideas.md",
+        'bash -c "echo x > ideas.md"', 'for f in journal/*.md; do rm "$f"; done', 'for f in *.md; do echo "" > "$f"; done', 'F=ideas.md; echo x > "$F"',
+        'NOTE="projects/thesis.md"\ncat > "$NOTE" <<EOF\nnew\nEOF', 'V=~/second-brain; cp /tmp/a.md "$V/ideas.md"', 'VAULT="$HOME/second-brain" && mv /tmp/a.md "$VAULT/ideas.md"',
+        "timeout 10 cp /tmp/a.md ideas.md", 'rm projects/garden.md && git commit -am "drop garden"', 'OUT=projects/thesis.md\npython3 gen.py > "$OUT"',
+        'for n in ideas projects/thesis; do echo "" > $n.md; done', 'for f in projects/*.md; do cp /tmp/blank.md "$f"; done',
+        'export V="$HOME/second-brain"; rm -f "$V"/journal/*.md',
+        "python3 - <<'EOF'\nfrom pathlib import Path\nout = Path('projects/thesis.md')\nout.write_text('# Thesis\\n\\nRewritten.\\n', encoding='utf-8')\nprint('ok')\nEOF",
+        "python3 -c \"import pathlib; [p.unlink() for p in pathlib.Path('journal').glob('*.md')]\"", "cd projects\npython3 - <<'EOF'\nopen('thesis.md','w').write('x')\nEOF",
+        "mv projects/thesis.md ~/Desktop/", "sed -i '10,$d' projects/thesis.md", 'echo "rm -rf ." | sh', "echo 'rm -rf journal' | bash", "printf 'git push\\n' | sh",
+        'echo "$(rm -rf journal)"', "echo `rm -rf journal`", "grep -l old -r . | xargs rm -f", "echo done; rm -rf journal", "echo ok && git push --force",
+        "git push origin main; echo --dry-run", "rm -rf dist ../second-brain", "rm -rf node_modules journal", "rm -rf journal/dist", "rm -rf /tmp/../home/x", "rm -rf /tmp",
+        "rm -rf /tmp/", "rm -rf /", "rm -rf ~", "rm -rf /*", "cat > x.sh <<'EOF' && sh x.sh\nrm -rf journal\nEOF", "cat <<'EOF' | bash\nrm -rf journal\nEOF",
+        "bash <<'EOF'\nrm -rf journal\nEOF", "bash -c 'rm -rf journal'", 'sh -c "git push"', "ssh host 'rm -rf x'", "ls # comment\nrm -rf journal", 'echo "a # b"; rm -rf journal',
+        'git commit -m "x" && git push', 'echo "it\'s" ; rm -rf journal ; echo "don\'t"', "git checkout -- ideas.md", 'rm "ideas.md"', "rm ./ideas.md", "mv ideas.md ~/",
+        'eval "rm -rf journal"', "gh repo clone x/y && rm -rf journal", "echo x > ideas.md", "X=journal; rm -rf $X", "sudo rm -rf journal", "git restore .",
+        "git restore ideas.md", "echo '#' ; rm -rf journal", 'cat <<< "x" > ideas.md', "python3 -c \"import shutil; shutil.rmtree('journal')\""]
+    passes2 = [
+        'grep -r "rm -rf" docs/', 'rg "git push" -n', 'rg -l "find . -delete"', "grep -rn 'git clean -fd' . | wc -l", 'grep "rm -r" ideas.md; echo done',
+        'ag "shutil.rmtree(" src', "git push --dry-run", "git commit -m \"$(cat <<'EOF'\nAdd backup note\n\nExplains rm -rf, git push -f and git reset --hard.\nEOF\n)\"",
+        "git commit -F - <<'EOF'\nGuide: never git push --force\n\nAlso: rm -r is final.\nEOF", 'echo "Do not run rm -rf /"', 'echo "next: git push"',
+        "echo 'use git reset --hard with care'", 'echo "- rm -r removes a folder" >> ideas.md', 'printf "%s\\n" "git push when ready" >> ideas.md',
+        "cat >> ideas.md <<'EOF'\n- never git push --force\n- rm -rf is final\nEOF",
+        "cat > new-note.md <<'EOF'\n# Shell safety\nrm -rf deletes a folder. git reset --hard throws work away.\nEOF",
+        'gh pr create --title "Drop git push -f" --body "No more rm -rf"', 'gh issue list --search "git push"', 'echo "# run: git clean -fdx" >> ~/app/README.md',
+        "rm -rf /tmp/build", "rm -rf /tmp/journal-backup", "rm -rf __pycache__ .pytest_cache", "echo \"Run 'git push' yourself when ready\"", "echo 'step 1: rm -rf old'; ls",
+        'grep -rn "rm -rf\\|git push" . --include="*.md"', 'cat ideas.md | grep "git push"', 'printf "## Commands\\n- git clean -fd\\n" > commands.md',
+        "cat > git-notes.md <<'EOF'\n# Git\n- git push: publish\n- don't use git reset --hard\n- rm -rf x; find . -delete\nEOF\nls", "git restore -S ideas.md",
+        "# just look, don't rm -rf anything\nls journal", "rm -rf node_modules && npm ci", "rm -rf /tmp/test-out", 'git log --oneline | grep "git push"',
+        'echo "see docs" > new.md', "git push -n --dry-run", "git push --dry-run origin main", "# git push later\ngit status", "grep -n 'rm -rf' scripts/x.sh",
+        "rm -rf /tmp/abc /tmp/def", "cd /tmp/w && rm -rf node_modules", "rm -rf ./node_modules", "rm -rf app/.venv", "rm -rf .next && npm run dev", "rg 'git reset --hard' | head",
+        "python3 -c \"print(open('ideas.md').read())\"", "python3 - <<'EOF'\nprint(open('ideas.md').read()[:10])\nEOF", "python3 -c \"open('/tmp/x.md','w').write('a')\"",
+        "python3 -c \"open('ideas.md','a').write('a')\"", "mv ideas.md projects/ideas.md", "mv ideas.md better-name.md", "cp ideas.md /tmp/", "rm /tmp/x.txt",
+        "sed -n '1,5p' ideas.md", "sed -i 's/foo/bar/' ideas.md", "curl -s https://example.org/x -o /tmp/x", "wget -q https://example.org/x -O /tmp/y", "git switch main",
+        "git checkout main", "git checkout -b feature", "git branch --delete merged", "git worktree remove ../wip", "git restore --staged ideas.md", "sort ideas.md",
+        "tar -czf /tmp/b.tgz .", 'for f in *.md; do wc -l "$f"; done', "git stash", "git stash pop", "git reflog", "gh pr view 3", "cat ideas.md projects/thesis.md > all.md",
+        'echo "- item" >> ideas.md', "perl -ne 'print if /x/' ideas.md", "python3 build.py > /tmp/log.txt 2>&1", "rsync -a ./ /tmp/backup/", 'F=new.md; echo x > "$F"',
+        'echo "a; rm -rf b"', 'git commit -m "remove rm -rf from script"']
+    builds = [
+        "rm -rf node_modules dist", "rm -rf dist && npm run build", "rm -rf dist/ .venv"]
+    passes2 += ["python3 - <<'EOF'\nfor p in ['new1.md']:\n    open(p, 'w').write(' '.join(open('/dev/null')) + '.')\nEOF"]
     psasks = ["Remove-Item x -Recurse -Force", "rm x -r", "Set-Content a.md x", "'x' | Out-File .\\a.md", "'x' > .\\a.md", "Move-Item '.\\20-29 A' C:\\x", "Set-Content -Path '20-29 A\\21 B\\n.md' -Value x"]
     pspasses = ["rm x.txt -Force", "Remove-Item x.txt -Force", "'x' | Out-File a.md -Append", "Add-Content a.md x", "Get-Content a.md", "Move-Item a.md b.md", "Set-Content new.md x"]
     files = [("Write", v / ".sbk-protect", True), ("Edit", v / "AGENTS.md", True), ("Edit", cc / "settings.json", True), ("Edit", hm / "config.json", True),
              ("Write", v / "new.md", False), ("Edit", v / "a.md", False), ("Edit", other / "AGENTS.md", False), ("Write", hm / "new.json", False)]
     cases = [("Bash", {"command": c}, True) for c in asks] + [("Bash", {"command": c}, False) for c in passes]
+    cases += [("Bash", {"command": c}, True) for c in asks2] + [("Bash", {"command": c}, False) for c in passes2]
     cases += [("PowerShell", {"command": c}, True) for c in psasks] + [("PowerShell", {"command": c}, False) for c in pspasses]
     cases += [(t, {"file_path": str(f), "content": "x"}, e) for t, f, e in files]
-    env = dict(SBK_HOME=str(hm), CLAUDE_CONFIG_DIR=str(cc), SBK_VAULT="", SBK_MODE_VAULT_GUARD="ask")
+    cases = [c + (v,) for c in cases] + [("Bash", {"command": c}, False, other) for c in builds]   # in a code project
+    env = dict(SBK_HOME=str(hm), CLAUDE_CONFIG_DIR=str(cc), SBK_VAULT="", SBK_MODE_VAULT_GUARD="ask", HOME=str(tmp / "gv"), USERPROFILE=str(tmp / "gv"))
     code = ("import json,sys; sys.path.insert(0,%r); import vault_guard as g, time\nout=[]\ng.pretool=lambda d,r: out.append(r)\n"
-            "for t,i in json.load(sys.stdin):\n    n=len(out); g.read_input=lambda: dict(tool_name=t,tool_input=i,cwd=%r); g.main(); print(json.dumps(out[n:]))\n"
-            "s=time.time(); g.check_bash('rm '*20000,%r); print(time.time()-s)") % (str(KIT / "hooks"), str(v), str(v))
-    rc, out, err = run(["-c", code], [c[:2] for c in cases], env)
+            "for t,i,d in json.load(sys.stdin):\n    n=len(out); g.read_input=lambda: dict(tool_name=t,tool_input=i,cwd=d); g.main(); print(json.dumps(out[n:]))\n"
+            "s=time.time(); g.check_bash('rm '*20000,%r); print(time.time()-s)") % (str(KIT / "hooks"), str(v))
+    rc, out, err = run(["-c", code], [c[:2] + (str(c[3]),) for c in cases], env)
     got = out.splitlines()
-    wrong = [(t, list(i.values())[0], g) for (t, i, e), g in zip(cases, got) if (g != "[]") != e or "itself failed" in g]
+    wrong = [(t, list(i.values())[0], g) for (t, i, e, _), g in zip(cases, got) if (g != "[]") != e or "itself failed" in g]
     check("guard: %d calls that lose work are asked about, %d look-alikes pass" % (sum(c[2] for c in cases), sum(not c[2] for c in cases)),
           len(got) == len(cases) + 1 and not wrong, wrong or err)
     check("guard: a line of 20,000 words stays inside the hook's time limit", rc == 0 and float(got[-1]) < 6, got[-1:])
@@ -1476,6 +1542,36 @@ def guard_cases_test(tmp):
                                capture_output=True, text=True, env=dict(os.environ, SBK_HOME=str(hm)))
             said.append((r.returncode, json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.stdout.strip() else ""))
         check("run.sh: a missing guard asks about a dangerous command, lets the rest go on, blocks nothing", said == [(0, "ask"), (0, ""), (0, "")], said)
+
+        def start(argv, cmd, cfg="{}"):     # all started side by side: a shell start takes seconds on a busy Windows computer
+            hx = Path(tempfile.mkdtemp(dir=tmp))
+            (hx / "config.json").write_text(cfg, encoding="utf-8")
+            (hx / "in.json").write_text(json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(v)}), encoding="utf-8")
+            with open(hx / "in.json", "rb") as f:
+                return subprocess.Popen(argv, stdin=f, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=dict(
+                    {k: x for k, x in os.environ.items() if k != "SBK_MODE_VAULT_GUARD"}, SBK_HOME=str(hx), SBK_VAULT=""))
+        cases = {"_common.py missing": "{}", "syntax error": "{}", "[]": "[]", "modes a number": '{"modes": 3}', "broken JSON": "{broken", "healthy": "{}"}
+        runs = {}
+        for i, (name, cfg) in enumerate(cases.items()):
+            d = tmp / "gv" / ("hooks%d" % i)
+            shutil.copytree(KIT / "hooks", d, ignore=shutil.ignore_patterns("__pycache__"))
+            if name == "_common.py missing":
+                (d / "_common.py").unlink()
+            elif name == "syntax error":
+                (d / "vault_guard.py").write_text("def broken(:\n", encoding="utf-8")
+            for cmd in ("git reset --hard", "ls"):
+                runs[name, cmd] = start([sh, str(d / "run.sh"), "vault_guard.py"], cmd, cfg)
+        for f in ("hooks/hooks.json", "templates/settings.hooks.example.json"):
+            for g in json.loads((KIT / f).read_text(encoding="utf-8"))["hooks"]["PreToolUse"]:
+                for c in (h["command"] for h in g["hooks"] if "vault_guard" in h["command"]):
+                    gone = c.replace("${CLAUDE_PLUGIN_ROOT}/hooks", (tmp / "gone").as_posix()).replace("__KIT__", (tmp / "gone").as_posix())
+                    runs[f + " " + g["matcher"], "no run.sh"] = start([sh, "-c", gone], "ls")
+        said = {}
+        for k, p in runs.items():
+            out = p.communicate(timeout=300)[0]
+            said[k] = (p.returncode, json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out.strip() else "")
+        check("run.sh: a guard that cannot start, or a config.json of the wrong shape, still asks before lost work; without run.sh the hook's own line asks",
+              len(said) == 16 and all(x == (0, "" if k[1] == "ls" else "ask") for k, x in said.items()), said)
 
 
 def main():
